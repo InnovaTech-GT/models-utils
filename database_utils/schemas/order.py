@@ -41,6 +41,8 @@ class OrderLastPaymentOut(BaseModel):
     method: PaymentMethodType
     received_by: Optional[UUID] = None
     received_by_name: Optional[str] = None
+    # doc 78: tells the two LEGACY kinds apart ('LEGACY_BACKFILL' | 'PREVIOUS').
+    reference: Optional[str] = None
 
 
 class OrderOut(OrderBase):

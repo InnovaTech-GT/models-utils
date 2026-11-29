@@ -646,8 +646,9 @@ class ClientService(Base):
     # Cycle 7 (doc 25 §2.5, revision nc2a_core_config): install state machine,
     # deliberately SEPARATE from billing `status` (founder decision 2026-07-17
     # #2). CHECK-constrained string (INSTALL_STATES), never a PG enum. Written
-    # exclusively by backend-erp's recompute_install_state — routers/workflows
-    # must not PATCH it directly (not exposed on Update schemas).
+    # exclusively by backend-erp utils/install_state.py (recompute_install_state,
+    # mark_installed) — routers/workflows must not PATCH it directly (not
+    # exposed on Update schemas).
     install_state = Column(
         String(20), nullable=False,
         default=INSTALL_STATES[0], server_default='NOT_INSTALLED'
@@ -659,7 +660,8 @@ class ClientService(Base):
     # attests they match) this service's network configuration, so the
     # SUSPENSION / REACTIVATION / DEPROVISION / CPE_SWAP / BOOST playbooks may
     # act on it. Machine-written (backend RUN_CLOSED settle, the admin toggle,
-    # the nm1 backfill); never on Create/Update schemas.
+    # the nm1 backfill); never on Update schemas, honoured on Create only for
+    # a past start (doc 78).
     network_managed = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     # Cycle 10 (doc 35 §5.2): set when someone re-parented a node above this
     # service's CPE, so the configuration path it was provisioned against is no
@@ -674,9 +676,11 @@ class ClientService(Base):
     # utils/install_state.py _activation_ok checks real job evidence FIRST,
     # adopted_at second). Never creates ProvisioningJob rows, never touches
     # devices, never written together with install_state — install_state
-    # stays exclusively recompute_install_state's output. NEVER exposed on
-    # Create/Update schemas (migration_source precedent); written only by
-    # the adopt/un-adopt endpoints behind client_services.adopt.
+    # stays exclusively recompute_install_state's output — except by the
+    # doc 78 backdated create/correction (behind client_services.adopt).
+    # NEVER exposed on Create/Update schemas (migration_source precedent);
+    # otherwise written only by the adopt/un-adopt endpoints behind
+    # client_services.adopt.
     adopted_at = Column(DateTime(timezone=True), nullable=True)
     adoption_note = Column(String, nullable=True)
 
@@ -698,6 +702,19 @@ class ClientService(Base):
     # whole-object PATCHes). NEVER exposed on Update schemas. 'c2b' = a
     # client_service materialized by the c2b Pass-2 backfill.
     migration_source = Column(String, nullable=True)
+    # bs1 (doc 78): office-stated billing start. NULL = today's rule (created_at).
+    # Set => gap detection starts here and reanchor_to_install never moves billing.
+    # Invariant: set only together with/after installed_at. Written only by
+    # backend-erp create (past start) and PUT /{id}/billing-start.
+    billing_start_date = Column(Date, nullable=True)
+
+    @property
+    def billing_start(self):
+        """Display-only (doc 78): billing_start_date, else the Guatemala date
+        of created_at, else None. Serialized by ClientServiceOut."""
+        if self.billing_start_date is not None:
+            return self.billing_start_date
+        return make_aware_gt(self.created_at).date() if self.created_at else None
 
     company_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=False, index=True
