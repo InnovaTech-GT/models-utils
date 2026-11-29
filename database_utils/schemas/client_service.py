@@ -13,7 +13,7 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, Dict, Any, List, Literal
 from uuid import UUID
-from datetime import datetime
+from datetime import date, datetime
 
 from database_utils.models.isp import ClientServiceStatus, PURPOSE_ACTIVATION, SuspensionReason
 from database_utils.models.crm import RecurrenceEnum, RecurringOrderStatus
@@ -58,6 +58,23 @@ class ClientServiceCreate(ClientServiceBase):
     enable_billing: bool = True
     bill_immediately: bool = True
     quantity: int = Field(default=1, ge=1)  # audit #68; ck_client_service_quantity_positive
+    # --- doc 78 backdated create. All defaulted: an old payload is unchanged.
+    # start_date set (in the past) => every past month is charged, the service
+    # is marked installed (+ adopted), and the CPE comes by serial only. ---
+    start_date: Optional[date] = None
+    network_managed: bool = False
+    cpe_device_type_id: Optional[UUID] = None
+    cpe_serial: Optional[str] = Field(None, max_length=64)
+    paid_period_dates: List[date] = []
+    installation_fee_paid: bool = False
+
+    @field_validator("cpe_serial", mode="before")
+    @classmethod
+    def _blank_serial_is_none(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
 
 
 class ClientServiceUpdate(BaseModel):
@@ -173,6 +190,10 @@ class ClientServiceOut(ClientServiceBase):
     last_generated_at: Optional[datetime] = None
     billing_status: Optional[RecurringOrderStatus] = None
     quantity: int = 1
+    # doc 78: the office-stated start (column) and the display value
+    # (billing_start_date, else the GT date of created_at).
+    billing_start_date: Optional[date] = None
+    billing_start: Optional[date] = None
 
     model_config = ConfigDict(from_attributes=True)
 

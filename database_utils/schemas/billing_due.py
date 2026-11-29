@@ -1,6 +1,6 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, TYPE_CHECKING
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 from database_utils.models.crm import RecurrenceEnum
 
@@ -38,6 +38,9 @@ class GeneratedOrdersWithGaps(BaseModel):
 class RegeneratePeriodRequest(BaseModel):
     """Request to regenerate orders for specific missing periods."""
     period_dates: List[datetime]
+    # doc 78: periods (a subset of period_dates) already paid outside Uplink;
+    # each gets a LEGACY/'PREVIOUS' payment, no cash session.
+    paid_period_dates: List[datetime] = []
 
 
 class RegeneratePeriodResponse(BaseModel):
@@ -46,6 +49,25 @@ class RegeneratePeriodResponse(BaseModel):
     failed_periods: List[MissingPeriod]
     success_count: int
     failure_count: int
+    paid_order_ids: List[UUID] = []  # doc 78
+
+
+class BillingStartIn(BaseModel):
+    """PUT /client-services/{id}/billing-start body (doc 78): correct the
+    office-stated billing start; the months it opens are back-filled
+    separately through regenerate-charges."""
+    billing_start_date: date
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class BackdatePreviewOut(BaseModel):
+    """GET /client-services/backdate-preview (doc 78): the months a past start
+    would charge, computed by the backend (the browser never enumerates)."""
+    periods: List[MissingPeriod]
+    period_amount_cents: int
+    installation_fee_cents: Optional[int] = None
+    next_generation_date: datetime
+    billing_day: int
 
 
 class DueBillingItemOut(BaseModel):

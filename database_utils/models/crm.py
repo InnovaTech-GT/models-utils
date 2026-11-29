@@ -55,8 +55,10 @@ class PaymentKind(str, enum.Enum):
 
 class PaymentMethodType(str, enum.Enum):
     """Name avoids colliding with the existing PaymentMethod model (auth.py).
-    LEGACY is used only by the migration backfill (reference='LEGACY_BACKFILL');
-    the UI renders it as "Pago migrado / Migrated payment"."""
+    LEGACY = money received outside Uplink: migration backfill
+    (reference='LEGACY_BACKFILL', UI "Pago migrado / Migrated payment") and
+    previous payments at a backdated create/back-fill (reference 'PREVIOUS',
+    doc 78, UI "Pago previo"). Never user-pickable; reference immutable."""
     CASH = "CASH"
     TRANSFER = "TRANSFER"
     CARD = "CARD"
