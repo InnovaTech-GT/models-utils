@@ -140,9 +140,11 @@ def test_schemas():
     for mod in (cs_schemas, task_schemas):
         for name in dir(mod):
             if ("Create" in name or "Update" in name) and hasattr(getattr(mod, name), "model_fields"):
-                fields = getattr(mod, name).model_fields
+                fields = set(getattr(mod, name).model_fields)
+                if name == "ClientServiceCreate":  # doc 78: honoured for a past start only
+                    fields.discard("network_managed")
                 assert not {"office_action", "network_managed", "completion_note",
-                            "completed_by", "provisioning_run_id"} & set(fields), name
+                            "completed_by", "provisioning_run_id"} & fields, name
 
 
 def test_out_reads_orm_defaults(db):
