@@ -142,6 +142,23 @@ anything but a numeric dotted OID of 4+ arcs and at most 200 chars (`INVALID_OID
   Existing 6- and 7-character passwords still log in (only the hash is
   stored); UI copy should say "at least 8 characters".
 
+### Backdated services (6.41.0, revision `bs1_billing_start_date`, doc 78)
+
+- `ClientServiceCreate` gains `start_date` (date), `network_managed` (bool,
+  honoured only for a past start), `cpe_device_type_id`, `cpe_serial`
+  (max 64, stripped, blank → None), `paid_period_dates` (list of dates) and
+  `installation_fee_paid`. All defaulted, so an old payload is unchanged.
+- `ClientServiceOut` gains `billing_start_date` (the column) and
+  `billing_start` (the model property: the column, else the GT date of
+  `created_at`).
+- `OrderLastPaymentOut.reference` tells the two LEGACY kinds apart
+  (`LEGACY_BACKFILL` / `PREVIOUS`).
+- `billing_due.py`: `RegeneratePeriodRequest.paid_period_dates`,
+  `RegeneratePeriodResponse.paid_order_ids`, new `BillingStartIn`
+  (`billing_start_date`, `note` max 500) and `BackdatePreviewOut` (`periods`,
+  `period_amount_cents`, `installation_fee_cents`, `next_generation_date`,
+  `billing_day`).
+
 ### Quantity and price bounds (6.39.0, security audit #68)
 
 - `OrderItemBase.quantity` / `OrderItemUpdate.quantity`, `ClientServiceCreate.quantity`
