@@ -433,7 +433,8 @@ def _plan_checks(db: Session, client_service: ClientService, resolved: ResolvedP
             if not (serial or "").strip():
                 raise ResolutionError("ACS_NOT_CONFIGURED",
                                       "The service's CPE has no serial number to register in the ACS")
-            if registration_conflict(db, client_service.company_id, serial):
+            if registration_conflict(db, client_service.company_id, serial,
+                                     item_id=cpe.item_id if cpe else None):
                 raise ResolutionError(ACS_SERIAL_CLAIMED,
                                       f"The CPE serial {serial} is registered in the ACS outside this company "
                                       "(another tenant or quarantine)")
