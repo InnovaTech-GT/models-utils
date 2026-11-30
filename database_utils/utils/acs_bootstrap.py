@@ -35,9 +35,10 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from database_utils.models.isp import AcsDeviceRegistration, DeviceCredential
+from database_utils.models.isp import AcsDeviceRegistration, DeviceCredential, InventoryItem
 from database_utils.schemas.acs_registration import _normalize_serial
 from database_utils.utils import crypto
 from database_utils.utils.provisioning_resolution import ResolutionError
@@ -100,50 +101,98 @@ def _inform_password(db: Session, company_id, settings) -> str | None:
         return None
 
 
+def acs_serial(item) -> str:
+    """The serial the device informs the ACS with: the explicit `tr069_serial`
+    when recorded (MAC-based informs differ from the inventory serial), else
+    the inventory serial. Normalized (stripped, uppercase); '' when neither."""
+    return _normalize_serial(getattr(item, "tr069_serial", None) or item.serial_number or "")
+
+
+def _item_serial(db: Session, company_id, serial: str | None, item_id) -> str:
+    """The serial to register: the item's `acs_serial` when `item_id` names one
+    of this tenant's items, else the caller's `serial`, normalized."""
+    item = db.get(InventoryItem, item_id) if item_id is not None else None
+    if item is not None and item.company_id == company_id:
+        return acs_serial(item)
+    return _normalize_serial(serial or "")
+
+
 def _registration(db: Session, company_id, serial: str, *, item_id=None,
                   ensure: bool = False) -> AcsDeviceRegistration | None:
-    """This tenant's registration of the serial (any OUI), created when
-    `ensure`. A row owned by another tenant, or quarantined (company NULL,
-    awaiting superadmin assignment), refuses: the same rule as
-    POST /acs/registrations' 409."""
-    rows = (db.query(AcsDeviceRegistration)
-            .filter(AcsDeviceRegistration.serial_number == serial)
-            .order_by(AcsDeviceRegistration.created_at, AcsDeviceRegistration.id)
-            .all())
-    if any(r.company_id != company_id for r in rows):
+    """This tenant's registration of the serial (any OUI, case-insensitive),
+    created when `ensure`. A row owned by another tenant, or quarantined
+    (company NULL) and not adoptable, refuses: the same rule as
+    POST /acs/registrations' 409.
+
+    With `item_id` the tenant's row already linked to that item is the one
+    that must carry the serial: it is repointed when the serial changed. A
+    quarantine row holding the serial (company and item both NULL) is adopted
+    by the item's tenant. Exactly one row ends up linked to the item. Writes
+    only when `ensure`, and never flushes."""
+    q = db.query(AcsDeviceRegistration)
+    order = (AcsDeviceRegistration.created_at, AcsDeviceRegistration.id)
+    own = None
+    if item_id is not None:
+        own = (q.filter(AcsDeviceRegistration.company_id == company_id,
+                        AcsDeviceRegistration.inventory_item_id == item_id)
+               .order_by(*order).first())
+    rows = (q.filter(func.upper(AcsDeviceRegistration.serial_number) == serial)
+            .order_by(*order).all())
+    foreign = [r for r in rows if r.company_id != company_id]
+    adopt = bool(foreign) and item_id is not None and all(
+        r.company_id is None and r.inventory_item_id is None for r in rows)
+    if foreign and not adopt:
         _refuse(ACS_SERIAL_CLAIMED,
                 f"The CPE serial {serial} is registered in the ACS outside this company "
                 "(another tenant or quarantine)")
     if rows:
         reg = rows[0]
+    elif own is not None:
+        reg = own  # nobody holds the new serial: repoint the item's row
     elif ensure:
         reg = AcsDeviceRegistration(id=uuid.uuid4(), company_id=company_id, serial_number=serial)
         db.add(reg)
     else:
         return None
-    if ensure and reg.inventory_item_id is None and item_id is not None:
+    if not ensure:
+        return reg
+    if adopt:
+        reg.company_id = company_id
+    if own is not None and own is not reg:
+        db.delete(own)  # stale row of the same item under its old serial
+    if reg.serial_number != serial:
+        reg.serial_number = serial
+    if reg.inventory_item_id is None and item_id is not None:
         reg.inventory_item_id = item_id
     return reg
 
 
-def registration_conflict(db: Session, company_id, serial: str | None) -> str | None:
+def registration_conflict(db: Session, company_id, serial: str | None, *,
+                          item_id=None) -> str | None:
     """Read-only twin of `ensure_cpe_registration` (doc 73 §3.3): ACS_SERIAL_CLAIMED
-    when another tenant or quarantine holds the serial, else None. Writes nothing."""
-    serial = _normalize_serial(serial or "")
+    when another tenant or a non-adoptable quarantine row holds the serial,
+    else None. Writes nothing. `item_id` swaps `serial` for the item's `acs_serial`."""
+    serial = _item_serial(db, company_id, serial, item_id)
     if not serial:
         return None
-    owners = {c for (c,) in db.query(AcsDeviceRegistration.company_id)
-              .filter(AcsDeviceRegistration.serial_number == serial).all()}
-    return ACS_SERIAL_CLAIMED if any(c != company_id for c in owners) else None
+    try:
+        _registration(db, company_id, serial, item_id=item_id)
+    except ResolutionError as e:
+        if e.code == ACS_SERIAL_CLAIMED:
+            return ACS_SERIAL_CLAIMED
+        raise
+    return None
 
 
 def ensure_cpe_registration(db: Session, company_id, serial: str | None, *,
                             item_id=None) -> AcsDeviceRegistration:
-    """This tenant's registration of the CPE `serial`, created when absent and
-    stamped with `item_id` (doc 73 §3.1). Idempotent. Raises ResolutionError
-    ACS_NOT_CONFIGURED (no serial) or ACS_SERIAL_CLAIMED. Flushes nothing; the
-    caller's transaction owns the row."""
-    serial = _normalize_serial(serial or "")
+    """This tenant's registration of the CPE, created when absent and linked to
+    `item_id` (doc 73 §3.1). With `item_id` the registered serial is the item's
+    `acs_serial` (TR-069 serial, else inventory serial) and `serial` is only a
+    fallback. Idempotent. Raises ResolutionError ACS_NOT_CONFIGURED (no
+    serial) or ACS_SERIAL_CLAIMED. Flushes nothing; the caller's transaction
+    owns the rows."""
+    serial = _item_serial(db, company_id, serial, item_id)
     if not serial:
         _refuse(ACS_NOT_CONFIGURED, "The service's CPE has no serial number to register in the ACS")
     return _registration(db, company_id, serial, item_id=item_id, ensure=True)
@@ -173,7 +222,7 @@ def acs_values(db: Session, company_id, serial: str | None, *, item_id=None,
     for key, value in values.items():
         if not ACS_VALUE_SAFE.fullmatch(value):
             _refuse(ACS_VALUE_UNSAFE, f"acs.{key} has characters an OLT command cannot carry")
-    serial = _normalize_serial(serial or "")
+    serial = _item_serial(db, company_id, serial, item_id)
     if not serial:
         _refuse(ACS_NOT_CONFIGURED, "The service's CPE has no serial number to register in the ACS")
     _registration(db, company_id, serial, item_id=item_id, ensure=ensure)

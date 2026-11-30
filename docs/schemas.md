@@ -142,6 +142,12 @@ anything but a numeric dotted OID of 4+ arcs and at most 200 chars (`INVALID_OID
   Existing 6- and 7-character passwords still log in (only the hash is
   stored); UI copy should say "at least 8 characters".
 
+### TR-069 serial (6.42.0, revision `ts1_inventory_tr069_serial`)
+
+`InventoryItemBase` / `InventoryItemUpdate` gain optional `tr069_serial`
+(strip + uppercase, blank → None, same `_normalize_serial` as
+`schemas/acs_registration.py`); `InventoryItemOut` returns it.
+
 ### Backdated services (6.41.0, revision `bs1_billing_start_date`, doc 78)
 
 - `ClientServiceCreate` gains `start_date` (date), `network_managed` (bool,
