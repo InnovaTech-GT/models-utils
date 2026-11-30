@@ -240,3 +240,85 @@ def test_preflight_raises_the_tr069_claim_before_any_write(db, tr069_plant):
     assert exc.value.code == "ACS_SERIAL_CLAIMED"
     preflight_run(db, tr069_plant.service, resolved, PURPOSE_ACTIVATION, dry_run=True)  # dry: no refusal
     assert len(_registrations(db)) == 1
+
+
+# --- acs-tr069-serial: the registered serial is the item's acs_serial ---
+
+def _ensure(db, plant):
+    return acs_bootstrap.ensure_cpe_registration(
+        db, plant.company_id, plant.cpe.serial_number, item_id=plant.cpe.id)
+
+
+def test_acs_serial_prefers_tr069_serial_and_normalizes():
+    from types import SimpleNamespace as NS
+    assert acs_bootstrap.acs_serial(NS(tr069_serial=" 7872c7 ", serial_number="GPON1")) == "7872C7"
+    assert acs_bootstrap.acs_serial(NS(tr069_serial=None, serial_number=" gpon1")) == "GPON1"
+    assert acs_bootstrap.acs_serial(NS(tr069_serial="", serial_number=None)) == ""
+
+
+def test_inventory_schema_normalizes_tr069_serial():
+    from database_utils.schemas.inventory import InventoryItemUpdate
+    assert InventoryItemUpdate(tr069_serial=" ab12 ").tr069_serial == "AB12"
+    assert InventoryItemUpdate(tr069_serial="  ").tr069_serial is None
+
+
+def test_ensure_registers_the_tr069_serial(db, plant):
+    plant.cpe.tr069_serial = "787264c7b2ae"
+    reg = _ensure(db, plant)
+    assert reg.serial_number == "787264C7B2AE" and reg.inventory_item_id == plant.cpe.id
+
+
+def test_ensure_repoints_the_items_row_to_the_tr069_serial(db, plant):
+    old = _ensure(db, plant)
+    assert old.serial_number == "ONT-1"
+    plant.cpe.tr069_serial = "787264C7B2AE"
+    reg = _ensure(db, plant)
+    assert reg is old and reg.serial_number == "787264C7B2AE"
+    assert len(_registrations(db)) == 1
+
+
+def test_ensure_adopts_a_quarantined_row_and_drops_the_stale_one(db, plant):
+    stale = _ensure(db, plant)
+    plant.cpe.tr069_serial = "787264C7B2AE"
+    quarantined = AcsDeviceRegistration(company_id=None, serial_number="787264C7B2AE")
+    db.add(quarantined)
+    db.flush()
+    assert acs_bootstrap.registration_conflict(
+        db, plant.company_id, "x", item_id=plant.cpe.id) is None
+    reg = _ensure(db, plant)
+    db.flush()
+    assert reg is quarantined and reg.company_id == plant.company_id
+    assert reg.inventory_item_id == plant.cpe.id
+    assert _registrations(db) == [quarantined] and stale not in db
+
+
+def test_quarantine_without_an_item_is_still_a_claim(db, plant):
+    db.add(AcsDeviceRegistration(company_id=None, serial_number="ONT-1"))
+    db.flush()
+    assert acs_bootstrap.registration_conflict(db, plant.company_id, "ONT-1") == "ACS_SERIAL_CLAIMED"
+
+
+def test_ensure_refuses_the_tr069_serial_of_another_tenant(db, plant):
+    plant.cpe.tr069_serial = "787264C7B2AE"
+    db.add(AcsDeviceRegistration(company_id=CO_B, serial_number="787264C7B2AE"))
+    db.flush()
+    with pytest.raises(ResolutionError) as exc:
+        _ensure(db, plant)
+    assert exc.value.code == "ACS_SERIAL_CLAIMED"
+    assert acs_bootstrap.registration_conflict(
+        db, plant.company_id, "ONT-1", item_id=plant.cpe.id) == "ACS_SERIAL_CLAIMED"
+
+
+def test_a_legacy_lowercase_row_matches_case_insensitively(db, plant):
+    legacy = AcsDeviceRegistration(company_id=plant.company_id, serial_number="ont-1")
+    db.add(legacy)
+    db.flush()
+    assert _ensure(db, plant) is legacy and legacy.serial_number == "ONT-1"
+    assert len(_registrations(db)) == 1
+
+
+def test_a_legacy_lowercase_foreign_row_still_refuses(db, plant):
+    db.add(AcsDeviceRegistration(company_id=CO_B, serial_number="ont-1"))
+    db.flush()
+    with pytest.raises(ResolutionError):
+        _ensure(db, plant)

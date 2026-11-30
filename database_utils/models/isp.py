@@ -1100,6 +1100,10 @@ class InventoryItem(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=now_gt, onupdate=now_gt)
     serial_number = Column(String, nullable=True)
+    # ts1: the serial the CPE informs GenieACS with when it differs from
+    # serial_number (e.g. MAC-based 787264C7B2AE vs GPON00C7B2AE). Stored
+    # uppercase; NULL = informs its serial_number.
+    tr069_serial = Column(String, nullable=True)
     mac_address = Column(String, nullable=True)
     # Cycle 5 Phase 1 (canon C13/F1.2, revision nc1a): device-identity half that
     # pairs with serial_number for the acs_device_registration match. Nullable

@@ -19,6 +19,7 @@ from database_utils.models.isp import (
     PORT_MEDIA,
     PORT_NAME_PATTERN,
 )
+from database_utils.schemas.acs_registration import _normalize_serial
 from database_utils.utils.playbook_expr import is_secret_name
 from database_utils.utils.timezone_utils import make_aware_gt
 
@@ -462,6 +463,8 @@ class WarehouseOut(WarehouseBase):
 class InventoryItemBase(BaseModel):
     device_type_id: UUID
     serial_number: Optional[str] = None
+    # ts1: serial the CPE informs the ACS with when it differs (uppercased).
+    tr069_serial: Optional[str] = None
     mac_address: Optional[str] = None
     # Cycle 5 Phase 1 (canon C13): device-identity half paired with serial for
     # the acs_device_registration match.
@@ -494,6 +497,11 @@ class InventoryItemBase(BaseModel):
     # the mobile app; the router mirrors one into the other.
     cost_cents: Optional[int] = None
 
+    @field_validator("tr069_serial")
+    @classmethod
+    def validate_tr069_serial(cls, v: Optional[str]) -> Optional[str]:
+        return (_normalize_serial(v) or None) if v is not None else None
+
     @field_validator("cli_protocol")
     @classmethod
     def validate_cli_protocol(cls, v: Optional[str]) -> Optional[str]:
@@ -515,6 +523,7 @@ INVENTORY_MGMT_FIELDS: frozenset = frozenset({"mgmt_host", "mgmt_port", "cli_pro
 
 class InventoryItemUpdate(BaseModel):
     serial_number: Optional[str] = None
+    tr069_serial: Optional[str] = None
     mac_address: Optional[str] = None
     oui: Optional[str] = None
     status: Optional[InventoryItemStatus] = None
@@ -542,6 +551,11 @@ class InventoryItemUpdate(BaseModel):
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     gps_precision_m: Optional[float] = Field(default=None, ge=0)
+
+    @field_validator("tr069_serial")
+    @classmethod
+    def validate_tr069_serial(cls, v: Optional[str]) -> Optional[str]:
+        return (_normalize_serial(v) or None) if v is not None else None
 
     @field_validator("cli_protocol")
     @classmethod
