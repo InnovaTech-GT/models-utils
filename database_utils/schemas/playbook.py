@@ -109,7 +109,7 @@ def normalize_purpose(v: str) -> str:
 PLAYBOOK_DRIVERS = {"simulator", "http", "ssh", "telnet", "snmp", "tr069", "ping", "manual",
                     "connection_request", "onu_web"}
 # The `request.action` values of an onu_web step (doc 77 §3).
-ONU_WEB_ACTIONS = ("status", "migrate", "restore_backup", "backup")
+ONU_WEB_ACTIONS = ("status", "migrate", "restore_backup", "backup", "enable_acs")
 _VAR_TYPES = {"TEXT", "NUMBER", "BOOLEAN"}
 MAX_INPUT_LENGTH = 64  # backend's SAFE_TEXT cap
 
@@ -574,7 +574,7 @@ class PlaybookStep(BaseModel):
                     and not (isinstance(req.get("expect_serial"), str)
                              and req["expect_serial"].strip())):
                 raise ValueError(f"step '{self.name}': onu_web 'request.expect_serial' is "
-                                 "required for migrate, restore_backup, backup and a status with "
+                                 "required for migrate, restore_backup, backup, enable_acs and a status with "
                                  "reboot_if_wifi_empty")
         elif self.driver == "tr069":
             if not self.request and not self.template:
