@@ -711,6 +711,7 @@ def test_filter_on_declared_secret_is_refused():
     {"action": "status", "hosts": [None]},
     {"action": "migrate", "hosts": ["10.0.0.1"]},
     {"action": "restore_backup", "hosts": ["10.0.0.1"]},
+    {"action": "backup", "hosts": ["10.0.0.1"]},
     {"action": "migrate", "hosts": ["10.0.0.1"], "expect_serial": " "},
     {"action": "migrate", "hosts": ["10.0.0.1"], "expect_serial": 123},
     {"action": "status", "hosts": ["10.0.0.1"], "reboot_if_wifi_empty": True},
@@ -722,7 +723,7 @@ def test_onu_web_step_needs_an_action_and_hosts(request_):
     _err({"configuration": [step]}, "onu_web")
 
 
-@pytest.mark.parametrize("action", ["status", "migrate", "restore_backup"])
+@pytest.mark.parametrize("action", ["status", "migrate", "restore_backup", "backup"])
 def test_onu_web_step_accepts_each_action(action):
     d = PlaybookDefinition.model_validate({"configuration": [
         {"name": "w", "driver": "onu_web", "request": {
