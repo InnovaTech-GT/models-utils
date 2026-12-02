@@ -5,6 +5,16 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.44.1] - hotfix `hotfix/secret-outputs/models` (no Alembic)
+
+### Security
+- Retired `PlaybookSecret.visible` (SG-01/SG-05): `normalize_definition` strips it and forces
+  `sensitive` (dropping the `customer` audience) on every `{{secret.k}}` output; the field is
+  still accepted on input but ignored and never dumped. Strip-only: the `SECRET_VISIBLE_RETIRED`
+  refusal of a newly set `visible:true` is not in this release.
+- `mask_sensitive_outputs` also nulls entries with a `ref` and legacy plaintext entries keyed
+  `cr_username` / `cr_password` / `wifi_password` or any secret-looking name.
+
 ## [Unreleased]
 
 On `develop` (Railway development), head `wf2_conversational`; `ch1_client_chat` (6.25.0) is next.

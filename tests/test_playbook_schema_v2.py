@@ -346,17 +346,11 @@ def test_a_secret_output_is_always_sensitive():
     _err(_wifi(sensitive=False), "sensitive")
 
 
-def test_a_visible_secret_may_be_a_plain_output():
-    d = _wifi(sensitive=False)
-    d["secrets"][0]["visible"] = True
-    out = PlaybookDefinition.model_validate(d).outputs[0]
-    assert out.sensitive is False
-    d2 = _wifi()  # visible, sensitive left unset: plain by default
-    d2["secrets"][0]["visible"] = True
-    assert PlaybookDefinition.model_validate(d2).outputs[0].sensitive is False
-    d3 = _wifi(sensitive=True)  # and it may still be made sensitive
-    d3["secrets"][0]["visible"] = True
-    assert PlaybookDefinition.model_validate(d3).outputs[0].sensitive is True
+def test_a_visible_secret_is_retired_and_stays_sensitive():
+    for kw in ({"sensitive": False}, {}, {"sensitive": True}):
+        d = _wifi(**kw)
+        d["secrets"][0]["visible"] = True
+        assert PlaybookDefinition.model_validate(d).outputs[0].sensitive is True
 
 
 def test_secret_must_be_declared():
@@ -400,11 +394,11 @@ def test_a_customer_output_may_not_be_sensitive():
     _err(_wifi(audience=["technician", "customer"]), "OUTPUT_CUSTOMER_SENSITIVE")
 
 
-def test_a_visible_secret_reaches_the_customer():
+def test_a_visible_secret_no_longer_reaches_the_customer():
     d = _wifi(audience=["technician", "customer"])
     d["secrets"][0]["visible"] = True
     out = PlaybookDefinition.model_validate(d).outputs[0]
-    assert out.sensitive is False and "customer" in out.audience
+    assert out.sensitive is True and "customer" not in out.audience
 
 
 def test_output_rules():
