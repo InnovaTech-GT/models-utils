@@ -315,3 +315,10 @@ inventory serial still misses.
   directly.
 - **provisioning-worker** (from P4): the executor, the drivers and the worker
   loop import these modules. The worker must never import backend-erp.
+
+## Retired `secrets[].visible` (6.44.1)
+
+A `{{secret.<key>}}` output is always `sensitive`; the run stores only a ref and the API/MCP/bot
+mask it. `visible` is still accepted on input (stored rows, MCP clients) but ignored: `normalize_definition`
+strips it and forces `sensitive` (dropping the `customer` audience) on such outputs.
+`mask_sensitive_outputs` also nulls legacy plaintext `cr_username` / `cr_password` / `wifi_password` entries.

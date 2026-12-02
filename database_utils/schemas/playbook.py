@@ -652,10 +652,10 @@ class PlaybookSecret(BaseModel):
     read as {{secret.<key>}}. The alphabet is fixed (SECRET_ALPHABET)."""
     key: str
     length: int = 12
-    # A visible secret may be published as a plain (non-sensitive) output, so
-    # the office can read it on the run later (a customer Wi-Fi password).
-    # It is still generated per run, encrypted on the run and masked in logs.
-    visible: bool = False
+    # RETIRED (6.44.1): a secret output is always sensitive. Still accepted on
+    # input (stored rows, MCP clients), ignored, never dumped;
+    # normalize_definition strips it from every definition.
+    visible: bool = Field(default=False, exclude=True)
 
     @field_validator("key")
     @classmethod
@@ -715,8 +715,7 @@ class PlaybookOutput(BaseModel):
                 raise ValueError(
                     f"OUTPUT_SECRET_MIXED: {where}: a secret output is exactly "
                     "{{secret.<key>}}, with no other text or filter")
-            # Sensitivity is settled by PlaybookDefinition, which knows whether
-            # the secret is `visible`; a non-visible one is always sensitive.
+            # Sensitivity is settled by PlaybookDefinition (always sensitive).
         return self
 
 
@@ -726,6 +725,9 @@ def output_secret_ref(value: str) -> Optional[str]:
     return f"secret.{m.group(1)}" if m else None
 
 
+_LEGACY_PLAINTEXT_SECRET_KEYS = ("cr_username", "cr_password", "wifi_password")
+
+
 def mask_sensitive_outputs(outputs: Any) -> Any:
     """`value: null` on every `sensitive` / `secret` output entry (doc 42
     §10.1): such a value is never returned by the API, wherever the entry
@@ -733,8 +735,15 @@ def mask_sensitive_outputs(outputs: Any) -> Any:
     UI can show "••••"; the technician reads it through doc 43's audited path."""
     if not isinstance(outputs, list):
         return outputs
-    return [dict(o, value=None) if isinstance(o, dict) and (o.get("sensitive") or o.get("secret"))
-            else o for o in outputs]
+
+    def hide(o: Any) -> bool:
+        # Legacy rows: a `visible` secret was stored in plaintext with
+        # secret:false (cr_username does not match the secret-name hints).
+        return isinstance(o, dict) and bool(
+            o.get("sensitive") or o.get("secret") or o.get("ref")
+            or o.get("key") in _LEGACY_PLAINTEXT_SECRET_KEYS
+            or (isinstance(o.get("key"), str) and playbook_expr.is_secret_name(o["key"])))
+    return [dict(o, value=None) if hide(o) else o for o in outputs]
 
 
 def sensitive_capture_keys(definition: Any) -> List[str]:
@@ -827,7 +836,31 @@ def _canonical_steps(steps: Any) -> Any:
         return steps
 
 
+def _retire_visible(d: Any) -> Any:
+    """Idempotent: drop the retired `secrets[].visible`; every `{{secret.k}}`
+    output becomes sensitive and loses the `customer` audience. No-op (same
+    object) for a definition without `visible`."""
+    if not isinstance(d, dict) or not any(
+            isinstance(x, dict) and "visible" in x for x in d.get("secrets") or []):
+        return d
+    out = dict(d, secrets=[{k: v for k, v in x.items() if k != "visible"} if isinstance(x, dict) else x
+                           for x in d["secrets"]])
+    outs = []
+    for o in d.get("outputs") or []:
+        if isinstance(o, dict) and output_secret_ref(o.get("value") or ""):
+            o = dict(o, sensitive=True,
+                     audience=[a for a in o.get("audience") or [] if a != "customer"])
+        outs.append(o)
+    if "outputs" in d:
+        out["outputs"] = outs
+    return out
+
+
 def normalize_definition(d: Any) -> Any:
+    return _retire_visible(_normalize_phases(d))
+
+
+def _normalize_phases(d: Any) -> Any:
     """Legacy `{steps, rollback}` -> v2 phases. Idempotent; v2 input is
     returned unchanged (minus an empty or mirrored `steps`).
 
@@ -1161,22 +1194,18 @@ class PlaybookDefinition(BaseModel):
             if ref not in secret_keys:
                 raise ValueError(f"SECRET_UNDECLARED: {{{{secret.{ref}}}}} is not declared "
                                  "in 'secrets'")
-        visible = {f"secret.{s.key}" for s in self.secrets if s.visible}  # output_secret_ref form
         for o in self.outputs:
-            ref = output_secret_ref(o.value)
-            if ref is None or ref in visible:
+            if output_secret_ref(o.value) is None:
                 continue
             if "sensitive" in o.model_fields_set and not o.sensitive:
-                raise ValueError(f"output '{o.key}': a secret output is always sensitive "
-                                 "unless the secret is visible")
+                raise ValueError(f"output '{o.key}': a secret output is always sensitive")
             o.sensitive = True
 
         for o in self.outputs:
             if o.sensitive and "customer" in o.audience:
                 raise ValueError(
                     f"OUTPUT_CUSTOMER_SENSITIVE: output '{o.key}': a customer output "
-                    "cannot be sensitive; declare the secret visible or drop "
-                    "'customer' from its audience")
+                    "cannot be sensitive; drop 'customer' from its audience")
 
         if len(self.outputs) > MAX_OUTPUTS:
             raise ValueError(f"at most {MAX_OUTPUTS} outputs per playbook")
