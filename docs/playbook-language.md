@@ -256,7 +256,7 @@ fixed-IP -> PPPoE migration). It is in `PLAYBOOK_DRIVERS`, `NETWORK_DRIVERS`,
 and `ALLOWED_BY_TIER["EDGE"]` only. It is **not** in `NO_UNDO_DRIVERS`: a
 migrate needs a rollback step (`restore_backup`, `undoes: migrate`). The step
 validator requires `request.action` in `ONU_WEB_ACTIONS` (`status`, `migrate`,
-`restore_backup`, `backup`, `enable_acs`), a non-empty `request.hosts` list whose every element is a
+`restore_backup`, `backup`, `enable_acs`, `wan_pppoe_v3`), a non-empty `request.hosts` list whose every element is a
 non-blank string, and a non-blank `request.expect_serial` for `migrate`,
 `restore_backup` and for a `status` whose `reboot_if_wifi_empty` is truthy
 (a write, or a status that may reboot, must be pinned to the ONU); the rest of the request
