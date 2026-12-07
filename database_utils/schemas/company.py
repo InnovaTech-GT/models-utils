@@ -135,12 +135,12 @@ def merge_settings(stored: Optional[dict], patch: Optional[BaseModel], model: ty
 
 class CompanyBase(BaseModel):
     name: str
-    email: Optional[EmailStr]
+    email: Optional[EmailStr] = None
     phone: Optional[str] = None
     active: Optional[bool] = True
     start_date: Optional[datetime] = None
-    tier_id: Optional[UUID]
-    tax_id: Optional[str]
+    tier_id: Optional[UUID] = None
+    tax_id: Optional[str] = None
     address: Optional[str] = ''
 
     @field_validator('start_date', mode='before')

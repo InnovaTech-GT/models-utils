@@ -97,12 +97,12 @@ class ClientGroupRef(BaseModel):
 
 class ClientBase(BaseModel):
     name: str
-    tax_id: Optional[str]
-    address: Optional[str]
-    phone: Optional[str]
-    email: Optional[EmailStr]
-    contact: Optional[str]
-    observations: Optional[str]
+    tax_id: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
+    contact: Optional[str] = None
+    observations: Optional[str] = None
     # Guatemalan CUI (cl1). Nullable by decision: legacy rows have none and
     # the xlsx import may leave it empty. Uniqueness is enforced per company
     # by a partial unique index, not here.

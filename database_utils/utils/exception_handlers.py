@@ -10,10 +10,19 @@ from database_utils.utils.logging_utils import (
     log_with_context,
     get_app_logger,
     redact_path,
+    request_id_context,
 )
 
 # Get a logger for exception handlers
 exception_logger = get_app_logger('exception_handlers')
+
+_LOC_PREFIXES = {"body", "query", "path", "header", "cookie"}
+
+
+def _ref(request: Request):
+    """The request id (the log's req= prefix, X-Request-ID, Honeycomb request.id)."""
+    return getattr(request.state, "request_id", None) or request_id_context.get() or None
+
 
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     """
@@ -31,16 +40,14 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         client_ip=request.client.host if request.client else None,
     )
 
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={
-            "error": {
-                "code": exc.status_code,
-                "message": exc.detail,
-                "path": request.url.path
-            }
-        }
-    )
+    error = {
+        "code": exc.status_code,
+        "message": exc.detail,
+        "path": request.url.path
+    }
+    if exc.status_code >= 500:
+        error["request_id"] = _ref(request)
+    return JSONResponse(status_code=exc.status_code, content={"error": error})
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """
@@ -58,6 +65,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         # Add to errors list
         errors.append({
             "field": field,
+            # Dotted location without the source prefix (body/query/...), so a
+            # nested error names its field; `field` stays the last segment.
+            "path": ".".join(map(str, loc[1:] if loc and loc[0] in _LOC_PREFIXES else loc)),
             "message": msg
         })
 
@@ -120,7 +130,9 @@ async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSON
             "error": {
                 "code": status.HTTP_409_CONFLICT,
                 "message": message,
-                "path": request.url.path
+                "path": request.url.path,
+                # A schema identifier, never a value (diag.message_detail is not echoed).
+                "constraint": getattr(getattr(exc.orig, "diag", None), "constraint_name", None),
             }
         }
     )
@@ -210,7 +222,8 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
             "error": {
                 "code": status.HTTP_500_INTERNAL_SERVER_ERROR,
                 "message": "Internal server error",
-                "path": request.url.path
+                "path": request.url.path,
+                "request_id": _ref(request),
             }
         }
     )
