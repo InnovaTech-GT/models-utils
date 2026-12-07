@@ -920,3 +920,196 @@ def test_suspension_router_failure_rolls_back_despite_onu_warn_step(db, suspensi
     assert run.status == S.ROLLED_BACK
     codes = [w["code"] for w in run.warnings or []]
     assert codes == (["WARN_STEP_NOT_UNDONE"] if warned else [])
+
+
+# ------------------------------------------------------------------- stable secrets (PB-07, 6.45.0)
+
+KEY = "pppoe_password"
+
+
+def _pppoe(csr, *, stable=True, router_renders=True, router_stable=None, onu_stable=None):
+    """ONU and router both declare `pppoe_password`; the router renders it
+    only when `router_renders` (else the run never pushes it to a shared device)."""
+    spec = lambda s: [{"key": KEY, "length": 12} | ({"stable": True} if s else {})]  # noqa: E731
+    router = dict(ROUTER, secrets=spec(stable if router_stable is None else router_stable),
+                  configuration=[_cli("add", driver="ssh", template="/ppp secret add password={{secret.%s}}" % KEY
+                                      if router_renders else "/ppp secret print")])
+    onu = {"secrets": spec(stable if onu_stable is None else onu_stable),
+           "configuration": [{"name": "set-ppp", "driver": "tr069",
+                              "request": {"op": "setParameterValues",
+                                          "parameters": {"p": ["{{secret.%s}}" % KEY, "xsd:string"]}}}]}
+    csr.playbooks["router-activation"].definition = router
+    csr.playbooks["onu-activation"].definition = onu
+    csr.playbooks["olt-activation"].definition = OLT
+
+
+def _plan_index(run, category, phase="CONFIGURATION"):
+    return next(i for i, e in enumerate(run.plan) if e["category_key"] == category and e["phase"] == phase)
+
+
+def _next(db, csr, at=None, **drive):
+    """Open the next ACTIVATION run (terminal key frees the previous), then drive it."""
+    run, created = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert created
+    if at is not None:
+        run.created_at = at
+    db.flush()
+    _drive(db, run, **drive)
+    return run
+
+
+def _router_connect_failure(run):
+    i = _plan_index(run, "router")
+    return {"fail_at": i, "steps": [_entry("add", "FAILED", stage="connect", code="CONNECT_TIMEOUT")]}
+
+
+def test_stable_key_is_reused_on_retry(db, csr, keks):
+    _pppoe(csr)
+    db.flush()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    first = decrypt_run_secrets(r1)[KEY]
+    assert r1.frames["secret_sources"][KEY]["source"] == "generated"
+    _drive(db, r1)
+    r2, _ = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert decrypt_run_secrets(r2)[KEY] == first
+    src = r2.frames["secret_sources"][KEY]
+    assert (src["source"], src["evidence"], src["from_run_id"]) == ("reused", "router", str(r1.id))
+    assert first not in json.dumps(r2.frames)
+    _drive(db, r2)
+
+
+def test_non_stable_key_still_rotates(db, csr, keks):
+    _pppoe(csr, stable=False)
+    db.flush()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert "secret_sources" not in r1.frames
+    _drive(db, r1)
+    r2, _ = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert decrypt_run_secrets(r2)[KEY] != decrypt_run_secrets(r1)[KEY]
+
+
+def test_stable_adopts_prefeature_run_with_router_evidence_over_newer_blob(db, csr, keks):
+    _pppoe(csr, stable=False)   # runs before the feature: no secret_sources
+    db.flush()
+    t0 = now_gt()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    r1.created_at = t0
+    _drive(db, r1)                                   # pushed the router
+    r2 = _next(db, csr, t0 + timedelta(minutes=1), fail_at=0)   # newer blob, nothing reached the router
+    assert decrypt_run_secrets(r2)[KEY] != decrypt_run_secrets(r1)[KEY]
+    _pppoe(csr)                                      # the playbook opts in
+    db.flush()
+    r3, _ = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert decrypt_run_secrets(r3)[KEY] == decrypt_run_secrets(r1)[KEY]
+    assert r3.frames["secret_sources"][KEY]["evidence"] == "router"
+
+
+def test_a_newer_failed_run_whose_router_step_ran_wins(db, csr, keks):
+    _pppoe(csr, stable=False)
+    db.flush()
+    t0 = now_gt()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    r1.created_at = t0
+    _drive(db, r1)
+    r2 = _next(db, csr, t0 + timedelta(minutes=1), fail_at=_plan_index(
+        create_run(db, csr.service, PURPOSE_ACTIVATION, dry_run=True), "onu"))
+    close_run(db, r2, S.FAILED)   # its rollback is not the point here
+    assert decrypt_run_secrets(r2)[KEY] != decrypt_run_secrets(r1)[KEY]
+    _pppoe(csr)
+    db.flush()
+    r3, created = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert created and decrypt_run_secrets(r3)[KEY] == decrypt_run_secrets(r2)[KEY]
+    assert r3.frames["secret_sources"][KEY]["evidence"] == "router"
+
+
+def test_no_router_evidence_takes_newest_as_latest(db, csr, keks):
+    """The CPE's own child (run_position > 0 in a top-down purpose) must not count."""
+    _pppoe(csr, stable=False)
+    db.flush()
+    t0 = now_gt()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    r1.created_at = t0
+    _drive(db, r1, **_router_connect_failure(r1))
+    r2 = _next(db, csr, t0 + timedelta(minutes=1), **_router_connect_failure(r1))
+    _pppoe(csr)
+    r3, _ = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert decrypt_run_secrets(r3)[KEY] == decrypt_run_secrets(r2)[KEY]
+    assert r3.frames["secret_sources"][KEY]["evidence"] == "latest"
+
+
+def test_sticky_unconverted_playbook_cannot_rotate_a_stable_key(db, csr, keks):
+    _pppoe(csr)
+    db.flush()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    _drive(db, r1)
+    _pppoe(csr, stable=False)
+    r2, _ = create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert decrypt_run_secrets(r2)[KEY] == decrypt_run_secrets(r1)[KEY]
+
+
+def test_mixed_stable_on_one_path_is_not_a_conflict(db, csr, keks):
+    _pppoe(csr, router_stable=True, onu_stable=False)
+    db.flush()
+    run = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert KEY in run.frames["secret_sources"]
+
+
+def test_no_stored_value_and_no_router_render_is_refused_without_writes(db, csr, keks):
+    _pppoe(csr, router_renders=False)
+    db.flush()
+    for call in (lambda: create_run(db, csr.service, PURPOSE_ACTIVATION),
+                 lambda: preflight_run(db, csr.service, resolve_provisioning(db, csr.service, PURPOSE_ACTIVATION),
+                                       PURPOSE_ACTIVATION)):
+        with pytest.raises(ResolutionError) as exc:
+            call()
+        assert exc.value.code == "SERVICE_SECRET_NOT_STORED"
+    assert _count(db, ProvisioningRun) == 0 and _count(db, ProvisioningJob) == 0
+
+
+def test_unreadable_stored_value_fails_closed(db, csr, keks, monkeypatch):
+    _pppoe(csr)
+    db.flush()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    _drive(db, r1)
+    monkeypatch.setenv("CREDENTIALS_KEKS", json.dumps({"k2": base64.b64encode(os.urandom(32)).decode()}))
+    monkeypatch.setenv("CREDENTIALS_ACTIVE_KEK_ID", "k2")
+    for call in (lambda: create_or_get_run(db, csr.service, PURPOSE_ACTIVATION),
+                 lambda: preflight_run(db, csr.service, resolve_provisioning(db, csr.service, PURPOSE_ACTIVATION),
+                                       PURPOSE_ACTIVATION)):
+        with pytest.raises(ResolutionError) as exc:
+            call()
+        assert exc.value.code == "SERVICE_SECRET_UNREADABLE"
+    assert _count(db, ProvisioningRun) == 1
+
+
+def test_a_stored_value_outside_the_alphabet_is_refused(db, csr, keks):
+    from database_utils.utils import crypto
+    _pppoe(csr)
+    db.flush()
+    r1 = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    r1.secrets_ciphertext, r1.secrets_dek_wrapped, r1.secrets_kek_id = crypto.encrypt_secret(
+        json.dumps({KEY: "short"}), r1.company_id, r1.id)
+    _drive(db, r1)
+    with pytest.raises(ResolutionError) as exc:
+        create_or_get_run(db, csr.service, PURPOSE_ACTIVATION)
+    assert exc.value.code == "SERVICE_SECRET_UNREADABLE"
+
+
+def test_a_dry_run_neither_reads_nor_seals_a_stable_key(db, csr, monkeypatch):
+    monkeypatch.delenv("CREDENTIALS_KEKS", raising=False)
+    _pppoe(csr, router_renders=False)
+    db.flush()
+    run = create_run(db, csr.service, PURPOSE_ACTIVATION, dry_run=True)
+    assert run.secrets_ciphertext is None and "secret_sources" not in run.frames
+
+
+def test_stable_wifi_secret_is_refused_and_dumps_stay_byte_identical():
+    from database_utils.schemas.playbook import PlaybookDefinition
+    with pytest.raises(ValueError, match="SECRET_STABLE_WIFI"):
+        PlaybookDefinition.model_validate(_wifi_onu() | {"secrets": [{"key": "wifi_key", "stable": True}]})
+    plain = PlaybookDefinition.model_validate(_wifi_onu()).model_dump()
+    assert "stable" not in plain["secrets"][0]
+    ppp = {"secrets": [{"key": "pppoe_password", "stable": True}],
+           "configuration": [{"name": "s", "driver": "simulator", "template": "{{secret.pppoe_password}}"}]}
+    kept = PlaybookDefinition.model_validate(ppp).model_dump()
+    assert kept["secrets"][0]["stable"] is True
