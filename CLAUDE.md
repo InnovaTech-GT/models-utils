@@ -18,7 +18,7 @@ Docs wiki: [docs/README.md](docs/README.md) · Navigation: [CODEBASE_INDEX.md](C
 
 ```bash
 pip install -e . -r requirements-dev.txt          # editable local dev + test deps (pytest-asyncio required)
-pytest -v                                         # 2011 tests, in-memory SQLite (needs placeholder POSTGRES_* env; conftest sets ENVIRONMENT=test for the JWT dev key); the 154 tests/pg skip unless PG_TEST_URL
+pytest -v                                         # 2018 tests, in-memory SQLite (needs placeholder POSTGRES_* env; conftest sets ENVIRONMENT=test for the JWT dev key); the 154 tests/pg skip unless PG_TEST_URL
 alembic revision --autogenerate -m "description"  # generate revision (needs reachable DB env)
 ```
 

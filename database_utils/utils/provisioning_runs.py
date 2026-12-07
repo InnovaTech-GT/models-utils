@@ -719,10 +719,11 @@ def create_run(
     if span.is_recording():
         span.set_attribute("provisioning.trigger", run.triggered_by.value)
         span.set_attribute("provisioning.run_id", str(run.id))
-        span.set_attribute("provisioning.stable_secrets.reused",
-                           sum(v["source"] == "reused" for v in sources.values()))
-        span.set_attribute("provisioning.stable_secrets.generated",
-                           sum(v["source"] == "generated" for v in sources.values()))
+        if sources:  # counts only, never a value
+            span.set_attribute("provisioning.stable_secrets.reused",
+                               sum(v["source"] == "reused" for v in sources.values()))
+            span.set_attribute("provisioning.stable_secrets.generated",
+                               sum(v["source"] == "generated" for v in sources.values()))
 
     _queue_child(db, run, 0)
     return run

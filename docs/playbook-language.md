@@ -322,3 +322,22 @@ A `{{secret.<key>}}` output is always `sensitive`; the run stores only a ref and
 mask it. `visible` is still accepted on input (stored rows, MCP clients) but ignored: `normalize_definition`
 strips it and forces `sensitive` (dropping the `customer` audience) on such outputs.
 `mask_sensitive_outputs` also nulls legacy plaintext `cr_username` / `cr_password` / `wifi_password` entries.
+
+## Stable secrets: `secrets[].stable` (6.45.0, PB-07)
+
+`{"key": "pppoe_password", "length": 12, "stable": true}` makes the secret per SERVICE instead of per
+run: `create_run` reuses the value the service already holds instead of generating one, so a retry, a CPE
+swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no reveal, no rotation.
+
+- Selection (`provisioning_runs._stable_values`), over the service's last 20 live runs: the newest run
+  whose non-CPE CONFIGURATION child ran a step rendering `{{secret.<key>}}` (evidence `router`; the CPE is
+  the `path` entry at position 0, never judged by `run_position`), else the newest run that holds the key
+  (evidence `latest`). Only the chosen blob is decrypted.
+- Sticky: a key recorded in `frames.secret_sources` stays stable even if a later path's playbook is not
+  marked; `stable` is ORed across the path (never `SECRET_SPEC_CONFLICT`; length still conflicts).
+- Fails closed (`ResolutionError`, also from `preflight_run`): `SERVICE_SECRET_UNREADABLE` (blob unreadable,
+  or value outside `SECRET_ALPHABET` / 8..63) never falls back to generating; `SERVICE_SECRET_NOT_STORED`
+  (no stored value and no non-CPE node of this run renders the key: an ONU-only run must not invent it).
+- A first value is generated only when this run also pushes the key to a non-CPE node.
+- `frames.secret_sources[key]` = `{source: reused|generated, stable, from_run_id, from_run_at, from_purpose,
+  evidence}`, never a value. `stable` on a `wifi_*` key is refused (`SECRET_STABLE_WIFI`).
