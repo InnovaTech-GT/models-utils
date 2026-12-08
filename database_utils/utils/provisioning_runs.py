@@ -45,6 +45,7 @@ rollback-retry children never pass through create_run and stay exempt.
 from __future__ import annotations
 
 import json
+import re
 import secrets as _secrets
 import uuid
 from dataclasses import asdict
@@ -297,12 +298,16 @@ def _collect_specs(ordered: List[ResolvedNode], definitions: Dict[str, Dict[str,
     for node in ordered:
         d = definitions[str(node.playbook_id)]
         for spec in d.get("secrets") or []:
+            stable = bool(spec.get("stable"))
             spec = {"key": spec.get("key"), "length": spec.get("length", 12)}
-            if spec["key"] in secret_specs and secret_specs[spec["key"]] != spec:
+            prior = secret_specs.get(spec["key"])
+            if prior and {k: prior[k] for k in spec} != spec:
                 raise ResolutionError(
                     "SECRET_SPEC_CONFLICT",
                     f"Two playbooks on this path declare the secret '{spec['key']}' differently")
-            secret_specs[spec["key"]] = spec
+            # `stable` is ORed across the path, never a conflict: a path where
+            # only some playbooks are converted must keep working.
+            secret_specs[spec["key"]] = spec | {"stable": stable or bool(prior and prior["stable"])}
         for out in d.get("outputs") or []:
             owner = output_owner.setdefault(out.get("key"), str(node.item_id))
             if owner != str(node.item_id):
@@ -316,8 +321,11 @@ def generate_secret(length: int) -> str:
     return "".join(_secrets.choice(SECRET_ALPHABET) for _ in range(length))
 
 
-def _encrypt_secrets(run_id, company_id, specs: Dict[str, Dict[str, Any]]):
-    values = {key: generate_secret(spec["length"]) for key, spec in specs.items()}
+def _encrypt_secrets(run_id, company_id, specs: Dict[str, Dict[str, Any]],
+                     preset: Optional[Dict[str, str]] = None):
+    preset = preset or {}
+    values = {key: preset[key] if key in preset else generate_secret(spec["length"])
+              for key, spec in specs.items()}
     try:
         return crypto.encrypt_secret(json.dumps(values), company_id, run_id)
     except crypto.CredentialCryptoError as exc:
@@ -334,6 +342,107 @@ def decrypt_run_secrets(run: ProvisioningRun) -> Dict[str, str]:
     return json.loads(crypto.decrypt_secret(
         run.secrets_ciphertext, run.secrets_dek_wrapped, run.secrets_kek_id,
         run.company_id, run.id))
+
+
+_STABLE_LOOKBACK = 20   # newest runs of a service searched for a stable value
+
+
+def _renders_secret(step: Any, key: str) -> bool:
+    return bool(re.search(r"\{\{[^}]*\bsecret\." + re.escape(key) + r"\b", json.dumps(step)))
+
+
+def _declares_secret(definition: Dict[str, Any], key: str) -> bool:
+    return any(x.get("key") == key for x in definition.get("secrets") or [])
+
+
+def _reached_router(db: Session, run: ProvisioningRun, key: str) -> bool:
+    """True when a non-CPE CONFIGURATION child of `run` ran a step that renders
+    {{secret.<key>}}: the value reached the device the ONU authenticates
+    against. The CPE is the path entry at position 0 (a child's run_position
+    is a plan index, not a hop count: top-down purposes run the CPE later)."""
+    cpe = next((e.get("item_id") for e in run.path or [] if e.get("position") == 0), None)
+    defs = (run.frames or {}).get("definitions") or {}
+    for job in db.execute(sa.select(ProvisioningJob).where(
+            ProvisioningJob.run_id == run.id,
+            ProvisioningJob.phase == PHASE_CONFIGURATION)).scalars():
+        if str(job.inventory_item_id) == str(cpe):
+            continue
+        steps = {x.get("name"): x for x in (defs.get(str(job.playbook_id)) or {}).get("configuration") or []}
+        if any(_renders_secret(steps[n], key) for n in ran_steps(job) if n in steps):
+            return True
+    return False
+
+
+def _stable_values(db: Session, client_service: ClientService, specs: Dict[str, Dict[str, Any]],
+                   definitions: Dict[str, Dict[str, Any]], ordered: List[ResolvedNode],
+                   *, lock: bool) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
+    """PB-07: (preset values, sources) for the secrets this service keeps.
+
+    A key is stable when this path marks it `stable` OR the service's newest run
+    carrying it recorded it in frames.secret_sources (sticky: an unconverted
+    playbook cannot quietly rotate it). The value is the newest one a run held
+    AND pushed to a non-CPE device (evidence "router"), else the newest one
+    held at all ("latest"). Only the chosen run is decrypted. Never generates
+    over a stored value: an unreadable or invalid one raises
+    SERVICE_SECRET_UNREADABLE. With no stored value it generates one only when
+    this run's plan also renders it on a non-CPE node, else raises
+    SERVICE_SECRET_NOT_STORED (an ONU-only run must not invent a PPPoE password).
+    `sources` never holds a value. Lock-then-read assumes READ COMMITTED.
+    """
+    if not specs:
+        return {}, {}
+    if lock:  # the row cpe_swap and client_services already lock: no new lock order
+        db.get(ClientService, client_service.id, with_for_update=True)
+    rows = db.execute(
+        sa.select(ProvisioningRun.id, ProvisioningRun.created_at, ProvisioningRun.purpose,
+                  ProvisioningRun.frames["secret_sources"])
+        .where(ProvisioningRun.company_id == client_service.company_id,
+               ProvisioningRun.client_service_id == client_service.id,
+               ProvisioningRun.dry_run.is_(False),
+               ProvisioningRun.secrets_ciphertext.is_not(None))
+        .order_by(ProvisioningRun.created_at.desc(), ProvisioningRun.id.desc())
+        .limit(_STABLE_LOOKBACK)).all()
+    history = [(rid, at, purpose, ss if isinstance(ss, dict) else {}) for rid, at, purpose, ss in rows]
+    values: Dict[str, str] = {}
+    sources: Dict[str, Dict[str, Any]] = {}
+    for key, spec in specs.items():
+        if not (spec.get("stable") or any(key in ss for *_x, ss in history)):
+            continue
+        holders: List[ProvisioningRun] = []
+        for rid, _at, _purpose, ss in history:
+            run = db.get(ProvisioningRun, rid)
+            defs = (run.frames or {}).get("definitions") or {}
+            if key in ss or any(_declares_secret(d, key) for d in defs.values()):
+                holders.append(run)
+        chosen = next((r for r in holders if _reached_router(db, r, key)), None)
+        evidence = "router"
+        if chosen is None and holders:
+            chosen, evidence = holders[0], "latest"
+        if chosen is not None:
+            try:
+                value = decrypt_run_secrets(chosen).get(key)
+            except (crypto.CredentialCryptoError, ValueError, TypeError) as exc:
+                raise ResolutionError("SERVICE_SECRET_UNREADABLE",
+                                      f"The stored value of '{key}' for this service cannot be read") from exc
+            if (not isinstance(value, str) or not 8 <= len(value) <= 63
+                    or set(value) - set(SECRET_ALPHABET)):
+                raise ResolutionError("SERVICE_SECRET_UNREADABLE",
+                                      f"The stored value of '{key}' for this service is not valid")
+            values[key] = value
+            sources[key] = {"source": "reused", "stable": True, "from_run_id": str(chosen.id),
+                            "from_run_at": chosen.created_at.isoformat(),
+                            "from_purpose": chosen.purpose, "evidence": evidence}
+        elif any(n.position != 0 and any(
+                _renders_secret(st, key)
+                for st in definitions[str(n.playbook_id)].get("configuration") or [])
+                for n in ordered):
+            sources[key] = {"source": "generated", "stable": True}
+        else:
+            raise ResolutionError(
+                "SERVICE_SECRET_NOT_STORED",
+                f"This service has no stored '{key}' and this run does not configure the router, "
+                "so it cannot create one")
+    return values, sources
 
 
 def _queue_child(db: Session, run: ProvisioningRun, position: int) -> Optional[ProvisioningJob]:
@@ -451,9 +560,11 @@ def preflight_run(db: Session, client_service: ClientService, resolved: Resolved
     included, and MISSING_INPUT / INVALID_INPUT judged on `provided` (the
     caller's extra_variables; a live preflight without them refuses a plan
     that declares a required input)."""
-    _o, _d, secret_specs = _plan_checks(db, client_service, resolved, purpose, ensure=False,
-                                        provided=provided or {}, dry_run=dry_run)
+    ordered, definitions, secret_specs = _plan_checks(
+        db, client_service, resolved, purpose, ensure=False, provided=provided or {}, dry_run=dry_run)
     if secret_specs and not dry_run:
+        # PB-07: SERVICE_SECRET_UNREADABLE / _NOT_STORED refuse here, before any status write.
+        _stable_values(db, client_service, secret_specs, definitions, ordered, lock=False)
         _encrypt_secrets(uuid.uuid4(), client_service.company_id, {})
 
 
@@ -565,8 +676,10 @@ def create_run(
 
     run_id = uuid.uuid4()
     sealed = (None, None, None)
+    sources: Dict[str, Dict[str, Any]] = {}
     if secret_specs and not dry_run:
-        sealed = _encrypt_secrets(run_id, client_service.company_id, secret_specs)
+        preset, sources = _stable_values(db, client_service, secret_specs, definitions, ordered, lock=True)
+        sealed = _encrypt_secrets(run_id, client_service.company_id, secret_specs, preset)
 
     run = ProvisioningRun(
         id=run_id,
@@ -587,6 +700,8 @@ def create_run(
             "shared": shared,
             "device": {str(k): v for k, v in resolved.device_variables.items()},
             "definitions": definitions,
+            # Where each stable secret came from (PB-07); never a value.
+            **({"secret_sources": sources} if sources else {}),
         },
         secrets_ciphertext=sealed[0],
         secrets_dek_wrapped=sealed[1],
@@ -604,6 +719,11 @@ def create_run(
     if span.is_recording():
         span.set_attribute("provisioning.trigger", run.triggered_by.value)
         span.set_attribute("provisioning.run_id", str(run.id))
+        if sources:  # counts only, never a value
+            span.set_attribute("provisioning.stable_secrets.reused",
+                               sum(v["source"] == "reused" for v in sources.values()))
+            span.set_attribute("provisioning.stable_secrets.generated",
+                               sum(v["source"] == "generated" for v in sources.values()))
 
     _queue_child(db, run, 0)
     return run
@@ -1205,7 +1325,7 @@ def create_or_get_run(
 
     Re-running (doc 42 §7.7, founder Q10): both idempotency indexes are partial
     over QUEUED/RUNNING/PENDING_INFORM, so once a run is terminal the same key
-    opens a NEW run — fresh resolution, snapshot and secrets. A run still in
+    opens a NEW run — fresh resolution, snapshot and secrets (`stable` ones reused per service). A run still in
     ROLLBACK is in flight, so a retry returns it (created=False) and always
     starts from devices that are untouched or restored.
     """

@@ -522,6 +522,9 @@ INVENTORY_MGMT_FIELDS: frozenset = frozenset({"mgmt_host", "mgmt_port", "cli_pro
 
 
 class InventoryItemUpdate(BaseModel):
+    # IN-05 (6.45.0): the retype. backend-erp's update_item enforces same
+    # category + serialization, not CORE, no run/job in flight.
+    device_type_id: Optional[UUID] = None
     serial_number: Optional[str] = None
     tr069_serial: Optional[str] = None
     mac_address: Optional[str] = None

@@ -5,7 +5,39 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [6.44.1] - hotfix `hotfix/secret-outputs/models` (no Alembic)
+## [6.45.0] - MU-1, CSR bug-fix train C (no Alembic)
+
+Models-only: pushing it does not trigger `migrate.yml`. Re-pin `backend-erp`, `auth-erp` and
+`provisioning-worker` to the same SHA (and the worker's `pyproject.toml` + `MODELS_UTILS_SHA`).
+
+### Fixed
+- **CL-04: `handle_exceptions` re-raises `IntegrityError` / `OperationalError` / `DataError`** (next to
+  `HTTPException`), so the 409 / 503 / 400 handlers every app registers finally run. A constraint violation
+  in a decorated route used to be a constant 500. Behaviour change for consumers: those routes now answer
+  409 (503 for lock/connection errors), see the consumer notes in docs/utilities.md.
+- `ClientBase` (`tax_id`, `address`, `phone`, `email`, `contact`, `observations`) and `CompanyBase`
+  (`email`, `tier_id`, `tax_id`) get `= None`: `ClientCreate(name="X")` / `CompanyCreate(name="X")` validate.
+- `InventoryItemUpdate.device_type_id` (IN-05 retype). backend-erp enforces same category and
+  serialization, not CORE, nothing in flight.
+
+### Added
+- `request_id` in the `error` body of every 5xx (`http_exception_handler` for status >= 500 and
+  `general_exception_handler`). It equals the `req=` log prefix, the `X-Request-ID` header and the Honeycomb
+  `request.id`; `LoggingMiddleware` stores it in `request.state.request_id` so the outer handler can read it.
+- 422 `details[]` items carry a dotted `path` (`body|query|path|header|cookie` prefix stripped) next to the
+  unchanged `field`. The 409 integrity body carries `constraint` (the constraint name, never a value).
+- **PB-07: `PlaybookSecret.stable`** (opt-in, default false, omitted from dumps when false; `SECRET_STABLE_WIFI`
+  refuses it on `wifi_*`). `create_run` reuses the value the service already holds (`_stable_values`): the
+  newest run that pushed it to a non-CPE device ("router" evidence), else the newest blob ("latest"); sticky
+  once recorded; only the chosen blob is decrypted. `preflight_run` runs the same selection, so
+  `SERVICE_SECRET_UNREADABLE` (stored value unreadable or invalid, never regenerated) and
+  `SERVICE_SECRET_NOT_STORED` (no stored value and the run does not push the key to a non-CPE node) refuse
+  before any status write. It generates once only when the run also pushes to the router.
+  `run.frames["secret_sources"]` records where each stable value came from (never the value). Old workers
+  read the unchanged blob.
+- `wait_seconds` (public) in `schemas/playbook.py`; `_wait_seconds` stays as an alias.
+
+ `hotfix/secret-outputs/models` (no Alembic)
 
 ### Security
 - Retired `PlaybookSecret.visible` (SG-01/SG-05): `normalize_definition` strips it and forces

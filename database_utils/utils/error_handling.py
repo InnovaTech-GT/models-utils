@@ -1,6 +1,7 @@
 # utils/error_handling.py
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 from typing import Callable, TypeVar
 from functools import wraps
 from loguru import logger
@@ -15,8 +16,11 @@ def handle_exceptions(func: Callable[..., T]) -> Callable[..., T]:
     async def wrapper(*args, **kwargs) -> T:
         try:
             return await func(*args, **kwargs)
-        except HTTPException:
-            # Re-raise FastAPI HTTP exceptions as they're already formatted correctly
+        except (HTTPException, IntegrityError, OperationalError, DataError):
+            # HTTPExceptions are already formatted. The database errors go on
+            # to the handlers every app registers (exception_handlers.py:
+            # 409 / 503 / 400); swallowing them here made every constraint
+            # violation a constant 500 (CL-04).
             raise
         except Exception as e:
             # Argument TYPES and keyword NAMES only, never values: every

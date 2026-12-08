@@ -374,7 +374,7 @@ the definition now holds the phases at the top level (the founder's layout):
 |---|---|
 | `variables`, `computed` | unchanged (`input.*`, `computed.*`) |
 | `session` | `PlaybookSession`, ssh/telnet only: `enable` (`command` "enable", `password_prompt` "ssword", `enabled_prompt` "#" — the password is a `CLI_ENABLE` credential), `config_command` (required by a `config_mode` step), `exit_command` "exit", `error_patterns` (None = platform default in backend-erp; a match = `COMMAND_REJECTED`), `busy_patterns` (a match = `DEVICE_BUSY`) |
-| `secrets` | `[PlaybookSecret{key, length 8..63 (12), visible (retired)}]`, generated once per RUN, read as `{{secret.<key>}}`; `visible` is retired (6.44.1): still accepted, ignored, never dumped, stripped by `normalize_definition`; a secret output is always `sensitive`. |
+| `secrets` | `[PlaybookSecret{key, length 8..63 (12), stable (false), visible (retired)}]`, generated once per RUN, or once per SERVICE when `stable` (6.45.0, PB-07: `create_run` reuses the service's value, see utilities.md `provisioning_runs`; refused on `wifi_*` with `SECRET_STABLE_WIFI`; omitted from dumps when false), read as `{{secret.<key>}}`; `visible` is retired (6.44.1): still accepted, ignored, never dumped, stripped by `normalize_definition`; a secret output is always `sensitive`. |
 | `preconditions` / `configuration` / `verification` / `rollback` | `[PlaybookStep]`; `configuration` ≥ 1 step; names unique across all four; `__session__` reserved |
 | `outputs` | `[PlaybookOutput{key, label, value, unit?, audience ⊆ {technician, office, customer}, shareable, sensitive}]`, ≤ 16 |
 
@@ -708,3 +708,12 @@ The `locale` values feed the localized email templates/subjects — see
 ## Environment Variables
 
 None — schemas are pure Python/Pydantic.
+
+## MU-1 (6.45.0)
+
+- `client.py` / `company.py`: the nullable fields of `ClientBase` and `CompanyBase` default to `None`
+  (`tests/test_mu1_errors_and_schemas.py` walks every `*Base/*Create/*Update` and fails on a required
+  field that admits `None`; allowlist `OrderBase.client_id`).
+- `inventory.py`: `InventoryItemUpdate.device_type_id` (optional UUID, the IN-05 retype; `extra` stays
+  `ignore`).
+- `playbook.py`: `PlaybookSecret.stable`; `wait_seconds(step)` is public (`_wait_seconds` is an alias).
