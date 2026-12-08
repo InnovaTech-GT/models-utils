@@ -79,6 +79,9 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         """
         # Generate request ID
         request_id = str(uuid.uuid4())
+        # scope["state"] is shared by every layer, so the outer exception
+        # handlers can still quote it after clear_request_context() (CL-04).
+        request.state.request_id = request_id
 
         # Extract user context from JWT token if present
         user_id = None

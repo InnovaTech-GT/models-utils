@@ -10,7 +10,7 @@ the phases directly, in the founder's layout:
   "computed":  [...],            // computed.*, declared integer arithmetic (doc 40)
   "session":   {"enable": {...}, "config_command": null, "exit_command": "exit",
                 "error_patterns": null, "busy_patterns": []},   // ssh/telnet
-  "secrets":   [{"key": "wifi_key", "length": 12}],              // secret.*, per RUN
+  "secrets":   [{"key": "wifi_key", "length": 12}],              // secret.*, per RUN, or per SERVICE when "stable": true
   "preconditions": [Step],       // read-only checks; a failure ends the run, no rollback
   "configuration": [Step],       // was `steps`; >= 1 step
   "verification":  [Step],       // read-only post-checks with captures/thresholds
@@ -63,6 +63,7 @@ from pydantic import (
     Field,
     StrictInt,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -648,10 +649,14 @@ class PlaybookSession(BaseModel):
 
 
 class PlaybookSecret(BaseModel):
-    """A value generated once per RUN (doc 42 §10.2), encrypted on the run,
-    read as {{secret.<key>}}. The alphabet is fixed (SECRET_ALPHABET)."""
+    """A value generated once per RUN (doc 42 §10.2), or once per SERVICE when
+    `stable` (PB-07), encrypted on the run, read as {{secret.<key>}}. The
+    alphabet is fixed (SECRET_ALPHABET)."""
     key: str
     length: int = 12
+    # PB-07 (6.45.0): opt-in. create_run reuses the value this service already
+    # holds (utils/provisioning_runs._stable_values) instead of generating one.
+    stable: bool = False
     # RETIRED (6.44.1): a secret output is always sensitive. Still accepted on
     # input (stored rows, MCP clients), ignored, never dumped;
     # normalize_definition strips it from every definition.
@@ -670,6 +675,22 @@ class PlaybookSecret(BaseModel):
         if not (8 <= v <= 63):
             raise ValueError("secret length must be 8-63")
         return v
+
+    @model_validator(mode="after")
+    def validate_stable(self) -> "PlaybookSecret":
+        # The bot changes Wi-Fi through input.*; a stable wifi_ secret would
+        # restore the old key on the next swap.
+        if self.stable and self.key.startswith("wifi_"):
+            raise ValueError("SECRET_STABLE_WIFI: a wifi_ secret cannot be stable (per service)")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _drop_unset_stable(self, handler):
+        # Stored definitions stay byte-identical unless the flag is set.
+        out = handler(self)
+        if not out.get("stable"):
+            out.pop("stable", None)
+        return out
 
 
 class PlaybookOutput(BaseModel):
@@ -943,9 +964,13 @@ def job_steps(definition: Any, phase: Optional[str], probe: bool = False) -> Lis
     return steps
 
 
-def _wait_seconds(step: Dict[str, Any]) -> int:
+def wait_seconds(step: Dict[str, Any]) -> int:
+    """tries x interval_seconds of a step's wait_until (0 without one)."""
     w = step.get("wait_until") or {}
     return int(w.get("tries") or 0) * int(w.get("interval_seconds") or 0)
+
+
+_wait_seconds = wait_seconds  # backward-compatible alias (private name until 6.45.0)
 
 
 def shared_device_wait_errors(definition: Any) -> List[Dict[str, Any]]:
@@ -959,7 +984,7 @@ def shared_device_wait_errors(definition: Any) -> List[Dict[str, Any]]:
                     f"{SHARED_DEVICE_WAIT_MAX_SECONDS} s (tries x interval_seconds)")}
         for key in PHASE_KEYS.values()
         for s in (d.get(key) or [])
-        if _wait_seconds(s) > SHARED_DEVICE_WAIT_MAX_SECONDS
+        if wait_seconds(s) > SHARED_DEVICE_WAIT_MAX_SECONDS
     ]
 
 
