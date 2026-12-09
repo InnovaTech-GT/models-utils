@@ -5,6 +5,21 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.46.0] - IN-14, CSR bug-fix train E (Alembic `is1`)
+
+Pushing it runs `migrate.yml`. The upgrade **refuses** while any IN_STOCK `inventory_item` still holds a
+`client_id` / `client_service_id`: run backend-erp `scripts/backfill/inventory_integrity.py --apply S`
+on that database first (done on Railway dev and prod 2026-12-08; local compose DBs loaded from an older
+prod dump need it too). No model or schema change: the consumers' pins can follow at their next re-pin (no code change needed).
+
+### Added
+- **`is1_inventory_stock_unassigned`**: CHECK `ck_inventory_item_stock_unassigned`
+  (`status <> 'IN_STOCK' OR (client_id IS NULL AND client_service_id IS NULL)`). Added `NOT VALID`,
+  then validated in an autocommit step, so the scan runs under SHARE UPDATE EXCLUSIVE. Downgrade drops it.
+  **Revision only, not in `InventoryItem.__table_args__`** (like the ng1 triggers): consumers' SQLite
+  `create_all` test fixtures build IN_STOCK items with a client/service (~37 backend-erp, 2 worker tests),
+  and backend-erp's backfill tests need dirty rows. The `tests/pg` suite covers it.
+
 ## [6.45.0] - MU-1, CSR bug-fix train C (no Alembic)
 
 Models-only: pushing it does not trigger `migrate.yml`. Re-pin `backend-erp`, `auth-erp` and
