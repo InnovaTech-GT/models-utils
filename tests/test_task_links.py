@@ -54,6 +54,8 @@ COLLECTOR_GRANTS = {
     "tasks.create",
     "service_plans.read",
     "inventory_items.read",
+    # pv1 (CB-09): ask to void their own payment.
+    "payments.void.request",
 }
 
 

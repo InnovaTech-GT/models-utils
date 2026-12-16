@@ -101,6 +101,11 @@ PERMISSIONS_DATA = [
         # built-in role holds it (tenants can add it to custom roles).
         {"name": "cash_sessions.review", "resource": "cash_sessions", "action": "review", "description": "Revisar, aprobar o rechazar cajas de cobradores"},
 
+        # Payment void requests (pv1_payment_void_request, CB-09): request is
+        # also granted to COLLECTOR (isp_seed); approve is ADMIN via `*`.
+        {"name": "payments.void.request", "resource": "payments", "action": "void.request", "description": "Pedir la anulación de un pago propio"},
+        {"name": "payments.void.approve", "resource": "payments", "action": "void.approve", "description": "Aprobar o rechazar anulaciones de pagos"},
+
         # Collection areas (ca1_collection_areas): Configuración -> Áreas de
         # cobro. ADMIN converges via the `*` step; read also reaches VIEWER
         # through VIEWER_PERMISSION_FILTER.

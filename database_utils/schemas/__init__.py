@@ -6,6 +6,7 @@ from .notification import *
 from .order import *
 from .order_item import *
 from .payment import *
+from .payment_void import *
 from .permission import *
 from .billing_due import *
 from .requests import *

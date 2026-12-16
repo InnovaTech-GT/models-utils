@@ -5,6 +5,21 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.49.0] - T5, payment void requests (Alembic `pv1_payment_void_request`)
+
+One additive revision (chained on `tt1_task_types`); pushing it runs `migrate.yml`. Re-pin `backend-erp`,
+`auth-erp` and `provisioning-worker` to the same SHA.
+
+### Added
+- `PaymentVoidRequest` (`payment_void_request`, CB-09) with `VOID_REASON_CODES`, `VOID_STATUSES`,
+  `VOID_CHANNELS`; CHECKs and the partial unique `uq_payment_void_request_pending` (one PENDING request per
+  payment) on the model (`sqlite_where`) and in the revision. Schemas `PaymentVoidRequestCreate/Out`,
+  `PaymentVoidReviewIn`, `PaymentVoidRejectIn`.
+- Permissions `payments.void.request` (ADMIN, COLLECTOR) and `payments.void.approve` (ADMIN):
+  `Permissions.PAYMENTS_VOID_REQUEST/APPROVE`, `rbac_seed`, `isp_seed` COLLECTOR.
+- `ClientServiceCreate.override_overdue/override_note` (CO-08), `ClientServiceUpdate.cancelled_at/cancel_note`
+  (CO-07); Pydantic only, defaults keep old payloads unchanged.
+
 ## [6.48.0] - T4, task types + CANCELLED + plan-change orders (Alembic `tt1_task_types`)
 
 One additive revision (chained on `pc0_run_mode_precheck`); pushing it runs `migrate.yml`. Re-pin
