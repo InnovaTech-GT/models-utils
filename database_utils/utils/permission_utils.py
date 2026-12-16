@@ -302,6 +302,9 @@ class Permissions:
     PAYMENTS_RECORD = "payments.record"
     PAYMENTS_READ = "payments.read"
     PAYMENTS_REFUND = "payments.refund"
+    # pv1_payment_void_request (CB-09): ask to void a payment / approve or reject.
+    PAYMENTS_VOID_REQUEST = "payments.void.request"
+    PAYMENTS_VOID_APPROVE = "payments.void.approve"
 
     # Dashboard permissions
     DASHBOARD_READ = "dashboard.read"

@@ -722,3 +722,8 @@ None — schemas are pure Python/Pydantic.
 ### Task types (tt1, 6.48.0)
 
 `schemas/task.py`: `TaskStatus` += CANCELLED; `TaskTypeIn {key (^[a-z0-9][a-z0-9_-]*$, <=40), name (<=80), job_kind (any TaskJobKind except PLAN_CHANGE), requires_reason, active, position}`, `TaskTypePatch {name, requires_reason, active, position}`, `TaskTypeOut {id,key,name,job_kind,requires_reason,active,position}`, `TaskTypeLite {id,key,name}`; `TaskOut` += `task_type`, `reason`, `target_service_plan_id`, `target_plan_name`, `current_plan_name` (all default None; the two names are filled by backend-erp). `schemas/whatsapp_bot.CreateTaskOption` += optional `task_type_key`.
+
+
+### Payment void requests (pv1, 6.49.0)
+
+`schemas/payment_void.py`: `PaymentVoidRequestCreate {reason_code, reason (stripped, 3..500), channel web|mobile = web}` (telegram is set server-side only), `PaymentVoidReviewIn {note?}` (approve), `PaymentVoidRejectIn {note}` (required, 1..500), `PaymentVoidRequestOut` (row fields plus backend-filled `amount_cents`, `method`, `paid_at`, `client_id/name/code`, `requested_by_name`, `reviewed_by_name`). `schemas/client_service.py`: `ClientServiceCreate` += `override_overdue: bool = False`, `override_note` (CO-08); `ClientServiceUpdate` += `cancelled_at: date`, `cancel_note` (CO-07). Blank notes become None; the note-required rules (`OVERRIDE_NOTE_REQUIRED`, `CANCEL_NOTE_REQUIRED`) live in backend-erp.

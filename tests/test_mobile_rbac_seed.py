@@ -20,4 +20,5 @@ def test_grants_are_existing_permission_names():
 def test_collector_gets_no_write_access_beyond_tasks_create():
     perms = set(isp_seed().ISP_ROLES["COLLECTOR"]["permissions"])
     writes = {p for p in perms if not p.endswith(".read")}
-    assert writes == {"payments.record", "mobile.collector", "tasks.create"}
+    # payments.void.request: pv1 (CB-09), a collector may ask to void their own payment.
+    assert writes == {"payments.record", "mobile.collector", "tasks.create", "payments.void.request"}

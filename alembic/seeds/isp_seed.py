@@ -183,6 +183,8 @@ ISP_ROLES = {
             "tasks.read",
             "clients.read",
             "payments.read", "payments.record",
+            # pv1 (CB-09): a collector may ask to void their own payment.
+            "payments.void.request",
             "orders.read",
             "client_services.read",
             # mi2_mobile_field_ops (uplink-mobile cobros): the app gate, the
