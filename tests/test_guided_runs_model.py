@@ -17,7 +17,7 @@ from database_utils.utils.provisioning_runs import (
 
 def test_constants():
     assert (GUIDED_TIMEOUT_MIN, GUIDED_TIMEOUT_DEFAULT, GUIDED_TIMEOUT_MAX) == (300, 1800, 14400)
-    assert [m.value for m in ProvisioningRunMode] == ["AUTOMATIC", "GUIDED"]
+    assert [m.value for m in ProvisioningRunMode] == ["AUTOMATIC", "GUIDED", "PRECHECK"]
 
 
 def test_columns_have_server_defaults():

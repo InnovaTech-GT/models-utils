@@ -64,7 +64,7 @@ def test_values_from_settings_env_and_registration(db, acs_plant):
     (reg,) = _registrations(db)
     assert reg.serial_number == "ONT-1" and reg.inventory_item_id == acs_plant.cpe.id
     assert values == {"url": "https://acs.example.com/", "inform_password": "Inf0rm_pw-xyz"}
-    # founder round 4: CR credentials are never minted nor stored here
+    # acs_values never mints unless asked (cr=True with ensure)
     assert reg.cwmp_cr_username is None and reg.cwmp_cr_secret_ciphertext is None
     assert not hasattr(acs_bootstrap, "mint_cr_credentials")
     assert acs_values(db, acs_plant.company_id, "ONT-1") == values
@@ -110,7 +110,8 @@ def test_serial_claimed_elsewhere(db, acs_plant, owner):
 def test_create_run_ensures_registration_before_children(db, acs_plant):
     run = create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
     (reg,) = _registrations(db)
-    assert reg.company_id == acs_plant.company_id and reg.cwmp_cr_secret_ciphertext is None
+    # T3 FD-F1: OLT_ACS reads {{acs.cr_*}}, so the live run mints the stored pair
+    assert reg.company_id == acs_plant.company_id and reg.cwmp_cr_secret_ciphertext is not None
     assert "Inf0rm_pw-xyz" not in json.dumps(run.frames)
 
 
@@ -322,3 +323,130 @@ def test_a_legacy_lowercase_foreign_row_still_refuses(db, plant):
     db.flush()
     with pytest.raises(ResolutionError):
         _ensure(db, plant)
+
+
+# --------------------------------------------------------------- stored CR pair (T3)
+
+def _reg(db):
+    (reg,) = _registrations(db)
+    return reg
+
+
+def test_reads_acs_cr():
+    assert acs_bootstrap.reads_acs_cr([OLT_ACS])
+    assert not acs_bootstrap.reads_acs_cr([{"template": "{{acs.url}} {{acs.inform_password}}"}])
+
+
+def test_cr_pair_minted_once_on_live_run(db, acs_plant):
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+    reg = _reg(db)
+    assert reg.cwmp_cr_username == "cr-ont-1"
+    assert reg.cwmp_cr_secret_ciphertext and reg.cwmp_cr_dek_wrapped and reg.cwmp_cr_kek_id
+    user, password = acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1")
+    assert user == "cr-ont-1" and len(password) >= 20
+    assert password.encode() not in reg.cwmp_cr_secret_ciphertext
+
+
+def test_cr_pair_reused_second_run(db, acs_plant):
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION, idempotency_key="a")
+    first = _reg(db).cwmp_cr_secret_ciphertext
+    pair = acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1")
+    db.query(ProvisioningJob).delete()
+    db.expire_all()
+    from database_utils.models.isp import ProvisioningRun
+    db.query(ProvisioningRun).delete()
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION, idempotency_key="b")
+    assert _reg(db).cwmp_cr_secret_ciphertext == first
+    assert acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1") == pair
+
+
+def test_no_mint_on_dry_run(db, acs_plant):
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION, dry_run=True)
+    assert _registrations(db) == []
+
+
+def test_no_mint_on_precheck(db, acs_plant):
+    """The joint invariant: a PRECHECK never writes the pair, even when a registration exists."""
+    acs_bootstrap.ensure_cpe_registration(db, acs_plant.company_id, "ONT-1", item_id=acs_plant.cpe.id)
+    db.flush()
+    run = create_run(db, acs_plant.service, PURPOSE_ACTIVATION, mode="PRECHECK")
+    assert run.id and _reg(db).cwmp_cr_secret_ciphertext is None and _reg(db).cwmp_cr_username is None
+    assert acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1") is None
+
+
+def test_no_mint_on_preflight(db, acs_plant):
+    from database_utils.utils.provisioning_resolution import resolve_provisioning
+    acs_bootstrap.ensure_cpe_registration(db, acs_plant.company_id, "ONT-1", item_id=acs_plant.cpe.id)
+    preflight_run(db, acs_plant.service,
+                  resolve_provisioning(db, acs_plant.service, PURPOSE_ACTIVATION), PURPOSE_ACTIVATION)
+    assert _reg(db).cwmp_cr_secret_ciphertext is None
+
+
+def test_no_mint_when_definition_has_no_acs_cr(db, acs_plant):
+    acs_plant.playbooks["olt-activation"].definition = {"configuration": [{
+        "name": "set-acs", "driver": "telnet", "template": "acs {{acs.url}} {{acs.inform_password}}"}]}
+    db.flush()
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+    assert _reg(db).cwmp_cr_secret_ciphertext is None
+
+
+def test_unreadable_pair_refuses_not_reminted(db, acs_plant, monkeypatch):
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION, idempotency_key="a")
+    before = _reg(db).cwmp_cr_secret_ciphertext
+    monkeypatch.setenv("CREDENTIALS_KEKS", json.dumps({"k1": base64.b64encode(os.urandom(32)).decode()}))
+    for mint in (False, True):
+        with pytest.raises(ResolutionError) as exc:
+            acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1", mint=mint)
+        assert exc.value.code == "ACS_NOT_CONFIGURED" and "unreadable" in str(exc.value)
+    with pytest.raises(ResolutionError):
+        acs_values(db, acs_plant.company_id, "ONT-1", ensure=True, cr=True)
+    assert _reg(db).cwmp_cr_secret_ciphertext == before
+
+
+def test_cr_values_pass_value_safe(db, acs_plant):
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+    values = acs_values(db, acs_plant.company_id, "ONT-1", cr=True)
+    assert set(values) == {"url", "inform_password", "cr_username", "cr_password"}
+    assert all(acs_bootstrap.ACS_VALUE_SAFE.fullmatch(values[k]) for k in values)
+    assert "cr_username" not in acs_values(db, acs_plant.company_id, "ONT-1")
+
+
+def test_cr_uses_the_normalized_serial_and_tr069_serial(db, acs_plant):
+    acs_plant.cpe.tr069_serial = "  mac-9f "
+    db.flush()
+    create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+    reg = _reg(db)
+    assert reg.serial_number == "MAC-9F" and reg.cwmp_cr_username == "cr-mac-9f"
+    assert acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ignored", item_id=acs_plant.cpe.id)
+
+
+def test_cr_other_tenant_registration_refuses(db, acs_plant):
+    db.add(AcsDeviceRegistration(company_id=CO_B, serial_number="ONT-1", oui="00AABB"))
+    db.flush()
+    with pytest.raises(ResolutionError) as exc:
+        acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ont-1", mint=True)
+    assert exc.value.code == "ACS_SERIAL_CLAIMED"
+
+
+def test_mint_without_kek_refuses(db, acs_plant, monkeypatch):
+    monkeypatch.delenv("CREDENTIALS_KEKS")
+    with pytest.raises(ResolutionError) as exc:
+        acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1", mint=True)
+    assert exc.value.code == "ACS_NOT_CONFIGURED" and "CREDENTIALS_KEKS" in str(exc.value)
+
+
+def test_cr_pair_mint_reuses_pending_registration_without_autoflush(db, acs_plant):
+    # Production sessions run autoflush=False: ensure then mint in one create_run
+    # must not add a second unflushed row for the serial (unique violation).
+    db.query(acs_bootstrap.AcsDeviceRegistration).delete()
+    db.flush()
+    db.autoflush = False
+    try:
+        create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+        pending = [r for r in db.new if isinstance(r, acs_bootstrap.AcsDeviceRegistration)]
+        assert len(pending) <= 1
+        db.flush()
+    finally:
+        db.autoflush = True
+    assert db.query(acs_bootstrap.AcsDeviceRegistration).count() == 1
+    assert _reg(db).cwmp_cr_username == "cr-ont-1"
