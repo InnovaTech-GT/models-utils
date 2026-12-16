@@ -50,8 +50,12 @@ One additive revision (chained on `tt1_task_types`); pushing it runs `migrate.ym
 
 ## [6.48.0] - T4, task types + CANCELLED + plan-change orders (Alembic `tt1_task_types`)
 
-One additive revision (chained on `is1_inventory_stock_unassigned`); pushing it runs `migrate.yml`. Re-pin
+One additive revision (chained on `pc0_run_mode_precheck`); pushing it runs `migrate.yml`. Re-pin
 `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA (worker: pin only, no droplet redeploy).
+
+### Fixed (review)
+- `tt1` downgrade also refuses while `PLAN_CHANGE` field-lane tasks exist; `CreateTaskOption.job_kind`
+  rejects `PLAN_CHANGE`.
 
 ### Added
 - `TaskType` (`task_type`): per-tenant subtype of a fixed job kind (`key`, `name`, `job_kind`, `requires_reason`,
@@ -103,6 +107,16 @@ PRECHECK**, because an old worker would run a PRECHECK's non-read-only steps for
   old_cpe.*` token, `default:` allowed, exactly one of `equals` / `not_equals`, <= 64 static chars); refused in
   rollback and on manual steps; the token is resolved (and fails closed) like every other step token.
 - **PB-32 `PlaybookCapture.code`** (`^[A-Z][A-Z0-9_]{2,40}$`, not with `all`): the failure code of that capture.
+
+### Review fixes (same release)
+- PRECHECK plans only entries the worker would execute (read_only, ping, the session probe); an entry that runs
+  nothing is dropped and `PRECHECK_EMPTY` is raised when none remain. A leading CLI precondition that is not
+  `read_only` forces the probe, so connectivity is at least proven.
+- PRECHECK resolves with live semantics for `old_cpe.*`: a CPE_SWAP PRECHECK with no recorded swap is refused
+  (`OLD_CPE_NOT_SET`) instead of using the stand-in. Everything else about PRECHECK is unchanged.
+- Capture `code` may not collide with an engine failure code (`RESERVED_CAPTURE_CODES`: every provisioning
+  `Codes` value plus the executor/worker-internal ones).
+- `read_only` refuses driver `connection_request` and `config_mode: true` (`READ_ONLY_NOT_ALLOWED`).
 
 ### Changed
 - `gate_failure(..., precheck=False)` / `run_gate_failures(..., precheck=False)`.

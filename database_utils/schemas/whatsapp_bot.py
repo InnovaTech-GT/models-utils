@@ -48,6 +48,13 @@ class CreateTaskOption(_OptionBase):
     requires_client: bool = True
     confirmation_text: Optional[str] = Field(default=None, max_length=1024)
 
+    @field_validator("job_kind")
+    @classmethod
+    def _no_plan_change(cls, v):
+        if v == TaskJobKind.PLAN_CHANGE:  # doc 85: the bot has no target plan
+            raise ValueError("PLAN_CHANGE cannot be created from the bot menu")
+        return v
+
 
 class BuiltinOption(_OptionBase):
     """Uno de los flujos que ya existen en el bot, renombrado/reordenado."""
