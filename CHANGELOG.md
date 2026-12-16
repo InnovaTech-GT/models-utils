@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [6.48.0] - T4, task types + CANCELLED + plan-change orders (Alembic `tt1_task_types`)
 
-One additive revision (chained on `is1_inventory_stock_unassigned`); pushing it runs `migrate.yml`. Re-pin
+One additive revision (chained on `pc0_run_mode_precheck`); pushing it runs `migrate.yml`. Re-pin
 `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA (worker: pin only, no droplet redeploy).
 
 ### Fixed (review)

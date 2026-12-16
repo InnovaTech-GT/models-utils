@@ -38,7 +38,7 @@ def _company(db):
 
 def test_revision_chain():
     m = _tt1()
-    assert m.revision == "tt1_task_types" and m.down_revision == "is1_inventory_stock_unassigned"
+    assert m.revision == "tt1_task_types" and m.down_revision == "pc0_run_mode_precheck"
     assert len(m.revision) <= 32
 
 

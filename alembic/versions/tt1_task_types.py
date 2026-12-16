@@ -1,7 +1,7 @@
 """Task types, CANCELLED status, plan-change orders (T4 / doc 86d + doc 85)
 
 Revision ID: tt1_task_types
-Revises: is1_inventory_stock_unassigned
+Revises: pc0_run_mode_precheck
 Create Date: 2026-12-16
 
 Additive (models-utils 6.48.0), one revision for the whole T4 task model:
@@ -34,7 +34,7 @@ from sqlalchemy.sql import text
 from alembic import op
 
 revision: str = "tt1_task_types"
-down_revision: str | Sequence[str] | None = "is1_inventory_stock_unassigned"
+down_revision: str | Sequence[str] | None = "pc0_run_mode_precheck"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
