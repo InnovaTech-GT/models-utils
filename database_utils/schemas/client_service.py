@@ -208,7 +208,7 @@ class ClientServiceProvisionIn(BaseModel):
     `guided_timeout_seconds` is each pause's deadline (None = the run default,
     1800). Bounds mirror GUIDED_TIMEOUT_MIN/MAX in utils/provisioning_runs."""
     purpose: str = PURPOSE_ACTIVATION
-    mode: Literal["AUTOMATIC", "GUIDED"] = "AUTOMATIC"
+    mode: Literal["AUTOMATIC", "GUIDED", "PRECHECK"] = "AUTOMATIC"
     guided_timeout_seconds: Optional[int] = Field(default=None, ge=300, le=14400)
 
     @field_validator('purpose')

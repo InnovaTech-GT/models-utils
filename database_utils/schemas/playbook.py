@@ -306,6 +306,9 @@ class PlaybookCapture(BaseModel):
     # Keep every match, joined by newline, instead of the first one. Text
     # only, no threshold, and no match is an empty list, not CAPTURE_NOT_FOUND.
     all: bool = False
+    # PB-32: the failure code this capture raises instead of CAPTURE_NOT_FOUND /
+    # THRESHOLD_VIOLATED (a connect or timeout error keeps its own code).
+    code: Optional[str] = None
 
     @field_validator("key")
     @classmethod
@@ -329,6 +332,11 @@ class PlaybookCapture(BaseModel):
         if self.type not in ("number", "text"):
             raise ValueError(f"{where}: type must be 'number' or 'text'")
         number = self.type == "number"
+        if self.code is not None:
+            if not _CAPTURE_CODE.match(self.code):
+                raise ValueError(f"{where}: code must match ^[A-Z][A-Z0-9_]{{2,40}}$")
+            if self.all:
+                raise ValueError(f"{where}: an 'all' capture never fails, so it takes no code")
         if self.all:
             if number:
                 raise ValueError(f"{where}: an 'all' capture must be text")
@@ -500,6 +508,48 @@ class PlaybookManualSpec(BaseModel):
         return self
 
 
+# T3 (PB-31): `only_if` reads one token from these namespaces (the service's
+# own facts, never run state), so the answer is the same on a dry run, a
+# PRECHECK and the live run.
+ONLY_IF_NAMESPACES = ("service_plan", "service", "client", "cpe", "old_cpe")
+ONLY_IF_MAX_LENGTH = 64
+# T3 (PB-09): `read_only` text must not read anything a PRECHECK never resolves.
+_READ_ONLY_REFUSED_HEADS = ("secret.", "credential.", "acs.")
+_READ_ONLY_REFUSED_DRIVERS = frozenset({"tr069", "onu_web", "manual", "snmp"})
+_CAPTURE_CODE = re.compile(r"\A[A-Z][A-Z0-9_]{2,40}\Z")
+
+
+class PlaybookOnlyIf(BaseModel):
+    """PB-31: run the step only when `value` equals / does not equal a static
+    string. False means the step is SKIPPED (never run, never undone)."""
+    model_config = ConfigDict(extra="forbid")
+
+    value: str                       # exactly ONE token (a `default:` filter is fine)
+    equals: Optional[str] = None
+    not_equals: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _validate(self) -> "PlaybookOnlyIf":
+        from database_utils.utils.playbook_template import TemplateError, parse_body
+
+        if not _ONE_TOKEN.match(self.value):
+            raise ValueError("ONLY_IF_INVALID: only_if.value must be exactly one token")
+        try:
+            head = parse_body(self.value[2:-2]).name
+        except TemplateError as exc:
+            raise ValueError(f"ONLY_IF_INVALID: only_if.value: {exc}") from None
+        if head.split(".", 1)[0] not in ONLY_IF_NAMESPACES:
+            raise ValueError("ONLY_IF_INVALID: only_if.value must read one of "
+                             f"{', '.join(n + '.*' for n in ONLY_IF_NAMESPACES)}")
+        if is_secret_name(head):
+            raise ValueError("ONLY_IF_INVALID: only_if.value must not read a secret")
+        if (self.equals is None) == (self.not_equals is None):
+            raise ValueError("ONLY_IF_INVALID: set exactly one of only_if.equals / not_equals")
+        for name in ("equals", "not_equals"):
+            _static_text(getattr(self, name), ONLY_IF_MAX_LENGTH, f"only_if.{name}")
+        return self
+
+
 class PlaybookStep(BaseModel):
     name: str
     driver: str
@@ -529,6 +579,12 @@ class PlaybookStep(BaseModel):
     # --- doc 67: best effort and a session that may close on the last line ---
     on_failure: Optional[Literal["warn"]] = None  # None = fail + roll back (today)
     expect_disconnect: bool = False   # ssh/telnet: the last line may drop the session
+    # --- T3 (v1.21.0) ---
+    # PB-09: a PRECONDITIONS step that only reads. «Revisión en vivo» (PRECHECK)
+    # runs these (plus ping and the session probe) against the real device.
+    read_only: bool = False
+    # PB-31: skip the step unless the condition holds (SKIPPED is rollback-safe).
+    only_if: Optional[PlaybookOnlyIf] = None
 
     @field_validator("driver")
     @classmethod
@@ -604,7 +660,8 @@ class PlaybookStep(BaseModel):
             ("capture", bool(self.capture)), ("wait_until", self.wait_until is not None),
             ("target_item_id", self.target_item_id is not None),
             ("on_failure", self.on_failure is not None),
-            ("expect_disconnect", self.expect_disconnect)) if is_set]
+            ("expect_disconnect", self.expect_disconnect),
+            ("read_only", self.read_only), ("only_if", self.only_if is not None)) if is_set]
         if refused:
             raise ValueError(f"MANUAL_FIELD_NOT_ALLOWED: step '{self.name}': a manual step "
                              f"does not take {', '.join(refused)}")
@@ -1037,6 +1094,10 @@ def playbook_warnings(definition: Any, *, category_tier: Optional[str] = None,
             warnings.append({"code": "MANUAL_OUTSIDE_ACTIVATION", "step": s.get("name"),
                              "detail": "Sin un técnico en sitio, solo la oficina podrá confirmar "
                                        "este paso"})
+    for s in d.get("preconditions") or []:
+        if isinstance(s, dict) and not s.get("read_only"):
+            warnings.append({"code": "PRECONDITION_NOT_READ_ONLY", "step": s.get("name"),
+                             "detail": "No se ejecuta en Revisión en vivo"})
     if (category_tier == "EDGE" and purpose is not None
             and purpose not in TEARDOWN_PURPOSES
             and any(s.get("driver") in NETWORK_DRIVERS for s in d.get("preconditions") or [])):
@@ -1068,6 +1129,10 @@ class PlaybookDefinition(BaseModel):
     verification: List[PlaybookStep] = []
     rollback: List[PlaybookStep] = []
     outputs: List[PlaybookOutput] = []
+    # PB-30: device order of a run. None = the purpose default (ACTIVATION,
+    # DEPROVISION, CPE_SWAP core -> edge; the rest edge -> core). When the
+    # playbooks of one path disagree, core_first wins.
+    run_order: Optional[Literal["core_first", "edge_first"]] = None
     # Read-only legacy mirror (= configuration), filled only on the way OUT
     # (PlaybookDefinitionOut) for the pre-doc-48 editor. Never stored: input
     # `steps` is consumed by normalize_definition.
@@ -1134,6 +1199,12 @@ class PlaybookDefinition(BaseModel):
                 where = f"PHASE_FIELD_NOT_ALLOWED: {key} step '{s.name}'"
                 if s.undoes is not None and key != "rollback":
                     raise ValueError(f"{where}: 'undoes' is rollback-only")
+                if s.only_if is not None and key == "rollback":
+                    raise ValueError(f"{where}: 'only_if' is not allowed on rollback steps")
+                if s.read_only:
+                    if key != "preconditions":
+                        raise ValueError(f"{where}: 'read_only' is preconditions-only")
+                    self._validate_read_only(s)
                 if s.precondition is not None and key != "configuration":
                     raise ValueError(f"{where}: the step guard 'precondition' is "
                                      "configuration-only")
@@ -1167,6 +1238,22 @@ class PlaybookDefinition(BaseModel):
                 if s.undoes is not None and s.undoes not in config_names:
                     raise ValueError(f"UNDOES_UNKNOWN_STEP: rollback step '{s.name}' undoes "
                                      f"'{s.undoes}', which is not a configuration step")
+
+    def _validate_read_only(self, s: "PlaybookStep") -> None:
+        where = f"READ_ONLY_NOT_ALLOWED: step '{s.name}'"
+        req = s.request or {}
+        if s.driver in _READ_ONLY_REFUSED_DRIVERS or s.undoes is not None:
+            raise ValueError(f"{where}: a {s.driver} step cannot be read_only")
+        if s.driver == "http" and str(req.get("method", "")).upper() not in ("GET", "HEAD"):
+            raise ValueError(f"{where}: a read_only http step must use an explicit GET or HEAD")
+        declared = {f"input.{v.key}" for v in self.variables if v.secret}
+        for text in playbook_expr.strings(s.model_dump()):
+            for match in playbook_expr.TOKEN_SHAPE.finditer(text):
+                name = match.group("body").split("|", 1)[0].strip()
+                if (name.startswith(_READ_ONLY_REFUSED_HEADS) or is_secret_name(name)
+                        or name in declared):
+                    raise ValueError(f"READ_ONLY_USES_SECRET: step '{s.name}' reads '{name}'; "
+                                     "a read_only step never reads a secret or an acs value")
 
     def _validate_captures_and_secrets(self, phases) -> None:
         declared: set = set()

@@ -341,3 +341,27 @@ swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no 
 - A first value is generated only when this run also pushes the key to a non-CPE node.
 - `frames.secret_sources[key]` = `{source: reused|generated, stable, from_run_id, from_run_at, from_purpose,
   evidence}`, never a value. `stable` on a `wifi_*` key is refused (`SECRET_STABLE_WIFI`).
+
+## T3 (6.47.0): PRECHECK, `read_only`, `only_if`, `run_order`, capture `code`, the stored CR pair
+
+- **`read_only`** (preconditions only): the step only reads. `READ_ONLY_NOT_ALLOWED` for tr069, onu_web, manual
+  and snmp steps, `undoes`, and an http step whose `request.method` is not an explicit GET/HEAD;
+  `READ_ONLY_USES_SECRET` when any string reads `secret.`, `credential.`, `acs.`, a secret-named or a declared
+  secret input. Unmarked preconditions get the info warning `PRECONDITION_NOT_READ_ONLY`. Put the checks that do
+  not depend on what the run configures in `preconditions` and mark them: only those can run in a PRECHECK.
+- **PRECHECK** (`ProvisioningRunMode.PRECHECK`, «Revisión en vivo»): a dry run whose `read_only` preconditions,
+  `ping` steps and session probe run LIVE; every other step is skipped without rendering (the worker). The
+  models side: `create_run(mode="PRECHECK")` plans only the PRECONDITIONS entries, enforces the kill switch and
+  device-type opt-out but not `DRY_RUN_REQUIRED`, judges only the inputs read_only steps reference (a PRECHECK
+  carries no inputs), stops at the first failure, never stamps `last_dry_run_version`, never resolves or mints
+  anything in the ACS, and refuses `PRECHECK_EMPTY` when nothing would run. Key suffix `-precheck`.
+- **`only_if {value, equals | not_equals}`**: a false condition SKIPS the step (never undone). `value` is exactly
+  one `service_plan.* | service.* | client.* | cpe.* | old_cpe.*` token (`default:` allowed); operands are static
+  strings of at most 64 characters. Refused in rollback and on manual steps.
+- **`run_order`** (`core_first` | `edge_first`, definition level): overrides the purpose's default device order;
+  when the playbooks of one path disagree, `core_first` wins. Not warned about.
+- **Capture `code`**: a capture may name its own failure code (`^[A-Z][A-Z0-9_]{2,40}$`); it replaces
+  `CAPTURE_NOT_FOUND` / `THRESHOLD_VIOLATED` for that capture only. Not allowed with `all: true`.
+- **Stored CR pair**: `{{acs.cr_username}}` / `{{acs.cr_password}}` are the CPE's stored, envelope-encrypted
+  pair (`acs_bootstrap.cr_credentials`), minted once by the first live run that reads them and reused after.
+  Dry runs and PRECHECK never mint. The worker's per-run random pair is only a fallback.

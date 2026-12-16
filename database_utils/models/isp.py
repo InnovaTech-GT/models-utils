@@ -288,6 +288,10 @@ class ProvisioningRunMode(str, enum.Enum):
     aborts. Stored as a plain String(16) on provisioning_run.mode — no PG enum."""
     AUTOMATIC = "AUTOMATIC"
     GUIDED = "GUIDED"
+    # T3 (PB-09): «Revisión en vivo». A dry run (dry_run=True) that executes
+    # only the read_only preconditions, ping and the session probe LIVE. Never
+    # stamps last_dry_run_version, never writes, never mints a CR pair.
+    PRECHECK = "PRECHECK"
 
 
 class ProvisioningTrigger(str, enum.Enum):

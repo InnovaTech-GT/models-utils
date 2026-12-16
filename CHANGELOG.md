@@ -5,6 +5,42 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.47.0] - T3, engine precheck + stable CR pair (no Alembic)
+
+Models-only: pushing it does not trigger `migrate.yml` (no file under `alembic/`; `provisioning_run.mode`
+is a plain `String(16)`, the CR pair uses the existing `acs_device_registration.cwmp_cr_*` columns). Re-pin
+`backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA (and the worker's `pyproject.toml` +
+`MODELS_UTILS_SHA`). **Deploy order: every worker (Railway and each droplet) before the backend enables
+PRECHECK**, because an old worker would run a PRECHECK's non-read-only steps for real.
+
+### Added
+- **PB-09 `ProvisioningRunMode.PRECHECK`** («Revisión en vivo») and `PlaybookStep.read_only` (preconditions
+  only). `create_run(mode="PRECHECK")` forces `dry_run=True`, applies only the enable gates (kill switch,
+  device-type opt-out; never `DRY_RUN_REQUIRED`), plans only the PRECONDITIONS entries (+ the session probe),
+  judges only the inputs its read_only steps reference, seals no secrets, resolves/ensures/mints nothing in the
+  ACS, and raises `ResolutionError("PRECHECK_EMPTY")` when there is nothing to run. It stops at its first
+  failure (`PRECONDITION_FAILED` / `CANCELLED`), never stamps `last_dry_run_version`, and emits no `RUN_CLOSED`.
+  Idempotency key suffix `-precheck` (`run_idempotency_key(..., precheck=True)`); `ClientServiceProvisionIn.mode`
+  accepts `"PRECHECK"`.
+- Save errors: `READ_ONLY_NOT_ALLOWED` (tr069 / onu_web / manual / snmp, `undoes`, http other than an explicit
+  GET/HEAD), `READ_ONLY_USES_SECRET` (`secret.` / `credential.` / `acs.` / secret-named / declared-secret input),
+  `PHASE_FIELD_NOT_ALLOWED` outside preconditions. Info warning `PRECONDITION_NOT_READ_ONLY`.
+- **PB-22/PB-29 stored CR pair**: `acs_bootstrap.cr_credentials(db, company_id, serial, *, item_id=None,
+  mint=False)`, `reads_acs_cr(definitions)`, `acs_values(..., cr=False)` (adds `cr_username` / `cr_password`).
+  A live `create_run` whose definitions read `{{acs.cr_*}}` mints `cr-<serial lower>` + `token_urlsafe(20)` once,
+  envelope-encrypted (AAD `company_id:registration_id`); dry runs, PRECHECK and preflight never mint; an
+  unreadable ciphertext raises `ACS_NOT_CONFIGURED` ("CR pair unreadable") and is never re-minted.
+- **PB-30 `PlaybookDefinition.run_order`** (`core_first` | `edge_first`); `order_for_purpose(steps, purpose,
+  definitions=None)`; `core_first` wins a conflict.
+- **PB-31 `PlaybookStep.only_if`** (`PlaybookOnlyIf`: `value` one `service_plan.* | service.* | client.* | cpe.* |
+  old_cpe.*` token, `default:` allowed, exactly one of `equals` / `not_equals`, <= 64 static chars); refused in
+  rollback and on manual steps; the token is resolved (and fails closed) like every other step token.
+- **PB-32 `PlaybookCapture.code`** (`^[A-Z][A-Z0-9_]{2,40}$`, not with `all`): the failure code of that capture.
+
+### Changed
+- `gate_failure(..., precheck=False)` / `run_gate_failures(..., precheck=False)`.
+- `_plan_checks` loads the definitions before ordering the path.
+
 ## [6.46.0] - IN-14, CSR bug-fix train E (Alembic `is1`)
 
 Pushing it runs `migrate.yml`. The upgrade **refuses** while any IN_STOCK `inventory_item` still holds a

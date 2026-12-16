@@ -87,12 +87,13 @@ from database_utils.schemas.playbook import (
     job_steps,
     normalize_definition,
 )
-from database_utils.utils import crypto
+from database_utils.utils import crypto, playbook_expr
 from database_utils.utils.acs_bootstrap import (
     ACS_SERIAL_CLAIMED,
     acs_values,
     ensure_cpe_registration,
     reads_acs,
+    reads_acs_cr,
     registration_conflict,
     uses_tr069,
 )
@@ -175,7 +176,8 @@ class RunNotRevertible(Exception):
         super().__init__(reason)
 
 
-def run_idempotency_key(client_service_id, purpose: str, dry_run: bool = False) -> str:
+def run_idempotency_key(client_service_id, purpose: str, dry_run: bool = False,
+                        precheck: bool = False) -> str:
     """Stable key for "this service, this purpose, this mode" — the ONE key
     every producer uses (manual /provision, the lifecycle hooks, the workflow
     engine's default), so they dedupe against each other instead of racing.
@@ -185,12 +187,15 @@ def run_idempotency_key(client_service_id, purpose: str, dry_run: bool = False) 
     copy dedupes against the native lifecycle run instead of opening a second
     one. Every other purpose keeps a purpose suffix so a queued ACTIVATION
     cannot block a SUSPENSION. A dry run gets `-dry` so it never collides with
-    (or blocks) the live run it precedes.
+    (or blocks) the live run it precedes. A PRECHECK (`precheck=True`, T3)
+    gets `-precheck` instead, so it neither blocks nor dedupes against a dry run.
     """
     if str(purpose).upper() == PURPOSE_DEPROVISION:
         key = f"deprovision-{client_service_id}"
     else:
         key = f"path-provision-{client_service_id}-{purpose.lower()}"
+    if precheck:
+        return key + "-precheck"
     return key + "-dry" if dry_run else key
 
 
@@ -228,8 +233,13 @@ def _child_variables(run: ProvisioningRun, item_id: str) -> Dict[str, Any]:
 TOP_DOWN_PURPOSES = frozenset({PURPOSE_ACTIVATION, PURPOSE_DEPROVISION, PURPOSE_CPE_SWAP})
 
 
-def order_for_purpose(steps: List[ResolvedNode], purpose: str) -> List[ResolvedNode]:
+def order_for_purpose(steps: List[ResolvedNode], purpose: str,
+                      definitions: Optional[Dict[str, Dict[str, Any]]] = None) -> List[ResolvedNode]:
     """Configuration order. `steps` is resolved.steps, leaf -> root.
+    PB-30 (T3): when a playbook of the path declares `run_order`, that wins
+    over the purpose default (`definitions` = playbook id -> definition):
+    any `core_first` -> root -> leaf, else any `edge_first` -> leaf -> root;
+    `core_first` wins a conflict.
     ACTIVATION runs top-down so the service exists upstream before the CPE's
     last steps need it (founder 2026-10-17); DEPROVISION runs top-down so the
     PPPoE session is cut before the ONU leaves the OLT and the ACS (CSR's
@@ -237,6 +247,11 @@ def order_for_purpose(steps: List[ResolvedNode], purpose: str) -> List[ResolvedN
     old unit is released upstream before the new one is authorized (doc 53
     DC8). Every other purpose keeps
     leaf -> root (CPE -> OLT -> core, founder 2026-10-12)."""
+    declared = {(definitions or {}).get(str(n.playbook_id), {}).get("run_order") for n in steps}
+    if "core_first" in declared:
+        return list(reversed(steps))
+    if "edge_first" in declared:
+        return list(steps)
     return list(reversed(steps)) if purpose in TOP_DOWN_PURPOSES else list(steps)
 
 
@@ -487,12 +502,37 @@ def _queue_child(db: Session, run: ProvisioningRun, position: int) -> Optional[P
     return job
 
 
-def _input_errors(definitions: Dict[str, Dict[str, Any]], provided: Dict[str, Any]):
-    """input_problem over every declared variable on the plan, one entry per key."""
+_INPUT_REF = re.compile(r"[ \t]*input\.([a-z][a-z0-9_]*)")
+
+
+def _read_only_inputs(definitions: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
+    """playbook id -> the `input.<key>`s its read_only preconditions reference:
+    the only inputs a PRECHECK judges (it has no inputs of its own, D3)."""
+    out: Dict[str, set] = {}
+    for pid, d in definitions.items():
+        keys = set()
+        for step in d.get("preconditions") or []:
+            if not (isinstance(step, dict) and step.get("read_only")):
+                continue
+            for text in playbook_expr.strings(step):
+                for m in playbook_expr.TOKEN_SHAPE.finditer(text):
+                    ref = _INPUT_REF.match(m.group("body"))
+                    if ref:
+                        keys.add(ref.group(1))
+        out[pid] = keys
+    return out
+
+
+def _input_errors(definitions: Dict[str, Dict[str, Any]], provided: Dict[str, Any],
+                  only: Optional[Dict[str, set]] = None):
+    """input_problem over every declared variable on the plan, one entry per
+    key (`only` = playbook id -> the keys to judge, for a PRECHECK)."""
     errors: Dict[str, Dict[str, Any]] = {}
     for pid, d in definitions.items():
         for var in d.get("variables") or []:
             key = var.get("key")
+            if only is not None and key not in only.get(pid, ()):
+                continue
             code = input_problem(var, provided.get(input_key(key), provided.get(key)))
             if code and key not in errors:
                 errors[key] = {"code": code, "key": key, "playbook_id": pid,
@@ -502,31 +542,45 @@ def _input_errors(definitions: Dict[str, Dict[str, Any]], provided: Dict[str, An
 
 def _plan_checks(db: Session, client_service: ClientService, resolved: ResolvedProvisioning,
                  purpose: str, *, ensure: bool, provided: Optional[Dict[str, Any]] = None,
-                 dry_run: bool = False):
+                 dry_run: bool = False, precheck: bool = False):
     """(ordered, definitions, secret_specs) plus every plan-wide refusal that
     needs the snapshotted definitions: SECRET_SPEC_CONFLICT,
     OUTPUT_KEY_CONFLICT (§9.4), a live run's MISSING_INPUT / INVALID_INPUT
     (input_problem over `provided`; a dry run gets «input.k» stand-ins
     instead) and, when a definition reads {{acs.*}}, the ACS checks of §9.7
     (ensure=True also ensures the CPE's registration). With ensure and a
-    `tr069` step but no {{acs.*}}, only the registration (doc 73 §3.2)."""
-    ordered = order_for_purpose(list(resolved.steps), purpose)
+    `tr069` step but no {{acs.*}}, only the registration (doc 73 §3.2).
+
+    `precheck` (T3, a dry run that touches the real device) judges only the
+    inputs its read_only steps reference and skips the whole ACS block: it
+    resolves, mints and registers nothing. A definition's `run_order` (PB-30)
+    is applied here, so the definitions are loaded before the order."""
     definitions: Dict[str, Dict[str, Any]] = {}
-    for node in ordered:
+    for node in resolved.steps:
         pid = str(node.playbook_id)
         if pid not in definitions:
             pb = db.get(Playbook, node.playbook_id)
             definitions[pid] = normalize_definition(dict((pb.definition if pb else None) or {}))
+    ordered = order_for_purpose(list(resolved.steps), purpose, definitions)
+    definitions = {str(n.playbook_id): definitions[str(n.playbook_id)] for n in ordered}
     secret_specs = _collect_specs(ordered, definitions)
+    if precheck:
+        errors = _input_errors(definitions, provided or {}, only=_read_only_inputs(definitions))
+        if errors:
+            raise ResolutionError(errors[0]["code"], "playbook inputs refused", errors=errors)
+        return ordered, definitions, secret_specs
     if not dry_run:
         errors = _input_errors(definitions, provided or {})
         if errors:
             raise ResolutionError(errors[0]["code"], "playbook inputs refused", errors=errors)
     cpe = next((n for n in resolved.path if n.position == 0), None)
     if reads_acs(definitions.values()):
-        # The values are checked and discarded: the worker reloads them.
+        # The values are checked and discarded: the worker reloads them. Only
+        # a live run (ensure) mints the stored CR pair, and only when a
+        # definition reads {{acs.cr_*}} (T3, FD-F1).
         acs_values(db, client_service.company_id, cpe.serial_number if cpe else None,
-                   item_id=cpe.item_id if cpe else None, ensure=ensure)
+                   item_id=cpe.item_id if cpe else None, ensure=ensure,
+                   cr=reads_acs_cr(definitions.values()))
     elif purpose not in TEARDOWN_PURPOSES and uses_tr069(definitions.values()):
         # doc 73 §3.2: the run talks to the ACS even though no playbook pushes
         # its URL (DHCP option 43 tenants). Without the registration the device
@@ -629,8 +683,15 @@ def create_run(
     A definition that reads {{acs.*}} (doc 42 §9.7) also raises
     ACS_NOT_CONFIGURED / ACS_SERIAL_CLAIMED / ACS_VALUE_UNSAFE, and a non-dry
     run ensures the CPE's acs_device_registration before any child exists; a
-    dry run writes no registration. CR credentials are never minted here
-    (founder round 4: the worker generates them per child, in memory).
+    dry run writes no registration. A non-dry run whose definitions read
+    {{acs.cr_*}} also mints the CPE's stored connection-request pair, once
+    (T3, FD-F1: acs_bootstrap.cr_credentials); a dry run and a PRECHECK never
+    mint, never ensure a registration and skip the whole ACS block.
+
+    `mode="PRECHECK"` (T3, «Revisión en vivo») forces `dry_run=True`, enforces
+    only the enable gates, plans ONLY the PRECONDITIONS entries (+ the probe),
+    judges only the inputs its read_only steps reference, seals no secrets and
+    raises ResolutionError PRECHECK_EMPTY when there is nothing to run.
 
     A live run whose path fails a provisioning gate raises
     ProvisioningGateError (doc 43 §5.6) before anything is written.
@@ -646,8 +707,11 @@ def create_run(
         raise ValueError(
             f"guided_timeout_seconds must be {GUIDED_TIMEOUT_MIN}-{GUIDED_TIMEOUT_MAX}, "
             f"got {guided_timeout_seconds}")
+    precheck = mode == ProvisioningRunMode.PRECHECK.value
+    if precheck:
+        dry_run = True  # a PRECHECK is a dry run that executes its read-only steps live
     resolved = resolution or resolve_provisioning(db, client_service, purpose, dry_run=dry_run)
-    gate_errors = run_gate_failures(db, resolved, dry_run)
+    gate_errors = run_gate_failures(db, resolved, dry_run, precheck=precheck)
     if gate_errors:
         raise ProvisioningGateError(gate_errors)
 
@@ -657,7 +721,7 @@ def create_run(
 
     ordered, definitions, secret_specs = _plan_checks(
         db, client_service, resolved, purpose, ensure=not dry_run,
-        provided=shared, dry_run=dry_run)
+        provided=shared, dry_run=dry_run, precheck=precheck)
 
     bring_up = purpose not in TEARDOWN_PURPOSES
     plan: List[Dict[str, Any]] = []
@@ -668,7 +732,14 @@ def create_run(
             steps = job_steps(d, phase, probe=probe)
             if steps:
                 plan.append(_plan_entry(node, phase, steps, probe))
-    if dry_run:
+    if precheck:
+        # Only the preconditions (and the probe) exist in a PRECHECK: nothing
+        # is configured, so there is nothing to verify or roll back.
+        plan = [e for e in plan if e["phase"] == PHASE_PRECONDITIONS]
+        if not plan:
+            raise ResolutionError("PRECHECK_EMPTY",
+                                  "Este servicio no tiene revisiones para este propósito")
+    elif dry_run:
         for node in reversed(ordered):
             steps = job_steps(definitions[str(node.playbook_id)], PHASE_ROLLBACK)
             if steps:
@@ -707,7 +778,7 @@ def create_run(
         secrets_dek_wrapped=sealed[1],
         secrets_kek_id=sealed[2],
         idempotency_key=idempotency_key
-        or run_idempotency_key(client_service.id, purpose, dry_run),
+        or run_idempotency_key(client_service.id, purpose, dry_run, precheck),
         triggered_by=effective_trigger(triggered_by),
         triggered_by_user_id=triggered_by_user_id,
         staff_actor=staff_actor,
@@ -1050,8 +1121,8 @@ def _finish_dry_run(db: Session, run: ProvisioningRun) -> None:
     jobs = _children(db, run)
     ok = bool(jobs) and all(j.status in TERMINAL_OK for j in jobs)
     close_run(db, run, ProvisioningJobStatus.SUCCEEDED if ok else ProvisioningJobStatus.FAILED)
-    if not ok:
-        return
+    if not ok or run.mode == ProvisioningRunMode.PRECHECK.value:
+        return  # a PRECHECK proves nothing about a playbook version: it never stamps
     # doc 70 §5.4: only a staff run or a self-managed tenant clears the gate;
     # the company is read now, at finish, so a revoke mid-run does not stamp.
     if not may_stamp_dry_run(db.get(Company, run.company_id), staff_actor=run.staff_actor):
@@ -1156,7 +1227,8 @@ def advance_run(db: Session, job: ProvisioningJob) -> Optional[ProvisioningJob]:
     ok = job.status in TERMINAL_OK
     cancelled = job.status == ProvisioningJobStatus.CANCELLED
 
-    if run.dry_run or ok or phase == PHASE_ROLLBACK:
+    # A PRECHECK stops at its first failure like a live run (nothing to undo).
+    if (run.dry_run and run.mode != ProvisioningRunMode.PRECHECK.value) or ok or phase == PHASE_ROLLBACK:
         nxt = _queue_child(db, run, position + 1)
         if nxt is not None:
             run.status = ProvisioningJobStatus.RUNNING
@@ -1329,7 +1401,8 @@ def create_or_get_run(
     ROLLBACK is in flight, so a retry returns it (created=False) and always
     starts from devices that are untouched or restored.
     """
-    key = idempotency_key or run_idempotency_key(client_service.id, purpose, dry_run)
+    key = idempotency_key or run_idempotency_key(
+        client_service.id, purpose, dry_run, precheck=kw.get("mode") == ProvisioningRunMode.PRECHECK.value)
     existing = find_in_flight_run(db, client_service.company_id, key)
     if existing is not None:
         return existing, False
