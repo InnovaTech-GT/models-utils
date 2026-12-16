@@ -80,6 +80,7 @@ from database_utils.models.isp import (
 )
 from database_utils.utils import playbook_expr
 from database_utils.utils.playbook_expr import is_secret_name, legacy_secret_names
+from database_utils.utils.provisioning_codes import Codes as _ProvisioningCodes
 
 
 def normalize_purpose(v: str) -> str:
@@ -335,6 +336,8 @@ class PlaybookCapture(BaseModel):
         if self.code is not None:
             if not _CAPTURE_CODE.match(self.code):
                 raise ValueError(f"{where}: code must match ^[A-Z][A-Z0-9_]{{2,40}}$")
+            if self.code in RESERVED_CAPTURE_CODES:
+                raise ValueError(f"{where}: code '{self.code}' is an engine failure code")
             if self.all:
                 raise ValueError(f"{where}: an 'all' capture never fails, so it takes no code")
         if self.all:
@@ -515,8 +518,19 @@ ONLY_IF_NAMESPACES = ("service_plan", "service", "client", "cpe", "old_cpe")
 ONLY_IF_MAX_LENGTH = 64
 # T3 (PB-09): `read_only` text must not read anything a PRECHECK never resolves.
 _READ_ONLY_REFUSED_HEADS = ("secret.", "credential.", "acs.")
-_READ_ONLY_REFUSED_DRIVERS = frozenset({"tr069", "onu_web", "manual", "snmp"})
+_READ_ONLY_REFUSED_DRIVERS = frozenset({"tr069", "onu_web", "manual", "snmp", "connection_request"})
 _CAPTURE_CODE = re.compile(r"\A[A-Z][A-Z0-9_]{2,40}\Z")
+# Worker failure codes a capture `code` must never shadow (the worker's retry,
+# wait_until and run-classification logic keys on them): every provisioning
+# Code plus the executor/worker-internal ones.
+RESERVED_CAPTURE_CODES = frozenset(
+    {v for k, v in vars(_ProvisioningCodes).items() if k.isupper() and isinstance(v, str)}
+    | {"STEP_FAILED", "PRECONDITION_FAILED", "CANCELLED", "DRIVER_CRASHED", "HTTP_ERROR",
+       "INFORM_TIMEOUT", "MANUAL_TIMEOUT", "GUIDED_TIMEOUT", "MANUAL_EXPIRING", "LEASE_EXPIRED",
+       "MAX_ATTEMPTS_EXCEEDED", "INTERRUPTED_AFTER_STEP_FAILURE", "ROLLED_BACK",
+       "UNKNOWN_STEP_OUTCOME", "TRANSFER_NOT_CONFIRMED", "TR069_DOWNLOAD_VERIFY",
+       "INTEGRATION_DISABLED", "SECRETS_KEY_UNAVAILABLE", "TARGET_ITEM_NOT_FOUND",
+       "TARGET_ITEM_REQUIRED", "CLI_PROTOCOL_MISMATCH", "ACS_NOT_CONFIGURED"})
 
 
 class PlaybookOnlyIf(BaseModel):
@@ -1013,7 +1027,7 @@ def job_steps(definition: Any, phase: Optional[str], probe: bool = False) -> Lis
         return [s for key in FORWARD_PHASE_KEYS for s in (d.get(key) or [])]
     steps = list(d.get(PHASE_KEYS[phase]) or [])
     if probe and phase == PHASE_PRECONDITIONS:
-        driver = next((s.get("driver") for key in ("configuration", "verification")
+        driver = next((s.get("driver") for key in ("configuration", "verification", "preconditions")
                        for s in (d.get(key) or []) if s.get("driver") in CLI_DRIVERS),
                       "ssh")
         steps.insert(0, {"name": SESSION_PROBE_STEP, "label": SESSION_PROBE_LABEL,
@@ -1244,6 +1258,8 @@ class PlaybookDefinition(BaseModel):
         req = s.request or {}
         if s.driver in _READ_ONLY_REFUSED_DRIVERS or s.undoes is not None:
             raise ValueError(f"{where}: a {s.driver} step cannot be read_only")
+        if s.config_mode:
+            raise ValueError(f"{where}: a read_only step cannot use config_mode")
         if s.driver == "http" and str(req.get("method", "")).upper() not in ("GET", "HEAD"):
             raise ValueError(f"{where}: a read_only http step must use an explicit GET or HEAD")
         declared = {f"input.{v.key}" for v in self.variables if v.secret}

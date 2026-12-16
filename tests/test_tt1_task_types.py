@@ -38,7 +38,7 @@ def _company(db):
 
 def test_revision_chain():
     m = _tt1()
-    assert m.revision == "tt1_task_types" and m.down_revision == "is1_inventory_stock_unassigned"
+    assert m.revision == "tt1_task_types" and m.down_revision == "pc0_run_mode_precheck"
     assert len(m.revision) <= 32
 
 
@@ -163,3 +163,10 @@ def test_bot_option_task_type_key_optional():
     opt = CreateTaskOption.model_validate(base)
     assert opt.task_type_key is None
     assert CreateTaskOption.model_validate(base | {"task_type_key": "no-signal"}).task_type_key == "no-signal"
+
+
+def test_bot_option_refuses_plan_change():
+    import pytest
+    base = {"type": "CREATE_TASK", "id": "x", "title": "t", "job_kind": "PLAN_CHANGE", "task_name": "n"}
+    with pytest.raises(Exception, match="PLAN_CHANGE"):
+        CreateTaskOption.model_validate(base)

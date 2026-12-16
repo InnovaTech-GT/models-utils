@@ -193,6 +193,45 @@ def test_precheck_empty_422_code(db, csr):
     assert db.execute(sa.select(sa.func.count()).select_from(ProvisioningRun)).scalar() == 0
 
 
+def test_plan_drops_entries_that_run_nothing(db, csr):
+    csr.playbooks["router-activation"].definition = {
+        "preconditions": [_cli("write-check", driver="simulator")], "configuration": [_cli("x", driver="simulator")]}
+    db.flush()
+    run = _precheck(db, csr)
+    assert [e["category_key"] for e in run.plan] == ["olt"]
+
+
+def test_unmarked_leading_cli_precondition_forces_probe(db, csr):
+    csr.playbooks["router-activation"].definition = {
+        "preconditions": [_cli("write-check", driver="ssh")], "configuration": [_cli("x", driver="simulator")]}
+    db.flush()
+    run = _precheck(db, csr)
+    router = next(e for e in run.plan if e["category_key"] == "router")
+    assert router["probe"] is True and router["steps"][0]["name"] == SESSION_PROBE_STEP
+
+
+def test_all_unmarked_is_precheck_empty(db, csr):
+    for key in ("olt", "router"):
+        csr.playbooks[f"{key}-activation"].definition = {
+            "preconditions": [{"name": "p", "driver": "simulator", "template": "ok"}],
+            "configuration": [{"name": "c", "driver": "simulator", "template": "ok"}]}
+    db.flush()
+    with pytest.raises(ResolutionError) as exc:
+        _precheck(db, csr)
+    assert exc.value.code == "PRECHECK_EMPTY"
+
+
+def test_cpe_swap_precheck_without_swap_refused(db, csr):
+    csr.bind_cpe_swap()
+    for key in ("olt", "router", "onu"):
+        csr.playbooks[f"{key}-cpe_swap"].definition = OLT
+    db.flush()
+    with pytest.raises(ResolutionError) as exc:
+        create_run(db, csr.service, "CPE_SWAP", mode="PRECHECK")
+    assert exc.value.errors[0]["code"] == "OLD_CPE_NOT_SET"
+    assert create_run(db, csr.service, "CPE_SWAP", dry_run=True).id  # a dry run keeps its stand-in
+
+
 # ------------------------------------------------------------ advance / stamp
 
 def _events(db):
