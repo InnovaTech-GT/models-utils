@@ -24,6 +24,15 @@ user_permissions_context: ContextVar[set] = ContextVar('user_permissions', defau
 # Which client made the request, from the allowlisted X-Uplink-Client header
 # (doc 68 §3.4): "mcp" or None. Telemetry only, never authority.
 request_client_context: ContextVar[Optional[str]] = ContextVar('request_client', default=None)
+# The chat channel of a delegated token (SG-06: "telegram"), from its `ch`
+# claim; set by sessions.check_session on EVERY authenticated request so it
+# never carries over. Authority-relevant: BOT_DENIED_PERMISSIONS reads it.
+request_channel_context: ContextVar[Optional[str]] = ContextVar('request_channel', default=None)
+
+
+def request_channel() -> Optional[str]:
+    """The current request's delegated-token channel ("telegram") or None."""
+    return request_channel_context.get()
 
 
 def request_client() -> Optional[str]:
@@ -205,6 +214,7 @@ def clear_request_context() -> None:
     user_roles_context.set([])
     user_permissions_context.set(set())
     request_client_context.set(None)
+    request_channel_context.set(None)
 
 
 # Security audit #43: auth-erp's password_reset / invitations /
