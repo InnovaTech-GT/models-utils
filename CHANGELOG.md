@@ -5,6 +5,30 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.48.0] - T4, task types + CANCELLED + plan-change orders (Alembic `tt1_task_types`)
+
+One additive revision (chained on `is1_inventory_stock_unassigned`); pushing it runs `migrate.yml`. Re-pin
+`backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA (worker: pin only, no droplet redeploy).
+
+### Added
+- `TaskType` (`task_type`): per-tenant subtype of a fixed job kind (`key`, `name`, `job_kind`, `requires_reason`,
+  `active`, `position`; `UNIQUE(company_id, key)`; PLAN_CHANGE refused). `Task.task_type_id` (SET NULL) and
+  `Task.reason` VARCHAR(500). Schemas `TaskTypeIn/Patch/Out/Lite`; `TaskOut` += `task_type`, `reason`.
+- Task status `CANCELLED` (`TASK_STATUSES`, `ck_task_status`, `TaskStatus`): closed like DONE, sticky, never
+  open or assignable. Event name `task.cancelled` (outbox/notification only).
+- Doc 85: `TaskJobKind.PLAN_CHANGE`, `OFFICE_ACTIONS` += `NETWORK_PLAN_CHANGE`, `Task.target_service_plan_id`
+  (FK `service_plan` RESTRICT) with `ck_task_target_plan`, `TaskOut.target_service_plan_id/target_plan_name/
+  current_plan_name`, playbook purpose `PLAN_CHANGE` (`PURPOSE_PLAN_CHANGE`, canonical, ACTIVE only, no status
+  write) and `old_plan.*` variables (`resolve_provisioning(..., target_plan=)`), permission
+  `client_services.downgrade` (ADMIN only; in `isp_seed`).
+- Bot `CreateTaskOption.task_type_key` (optional, Pydantic only).
+
+### Notes
+- `ck_task_target_plan` wraps `job_kind` / `office_action` in COALESCE: the plan's bare OR is NULL (so it
+  passes) when both columns are NULL.
+- Downgrade refuses while a CANCELLED task or a NETWORK_PLAN_CHANGE task exists; the enum label stays.
+- `TaskCreate.status` now accepts CANCELLED at the schema level: backend-erp must refuse it on create.
+
 ## [6.47.0] - T3, engine precheck + stable CR pair (no Alembic)
 
 Models-only: pushing it does not trigger `migrate.yml` (no file under `alembic/`; `provisioning_run.mode`

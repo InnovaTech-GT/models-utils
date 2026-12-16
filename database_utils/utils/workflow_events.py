@@ -27,6 +27,7 @@ EVENT_NAMES = (
     "client_service.plan_changed",  # internal: boost early end; not offered as a trigger
     "task.completed",
     "task.created",
+    "task.cancelled",  # tt1: notification/outbox only, not a workflow trigger
     "provisioning_run.closed",
 )
 

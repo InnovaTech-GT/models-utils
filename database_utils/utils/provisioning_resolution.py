@@ -42,6 +42,8 @@ playbook that still contains them.
   computed.<key>             a playbook's declared integer arithmetic, evaluated
                              here (refusal) and again by the renderer (doc 40)
   service_plan.<field|param> plan fields + the plan's tenant-authored rows
+  old_plan.<field|param>     PLAN_CHANGE only: the service's current plan (then
+                             service_plan.* is the target plan, doc 85)
   client.<attr>              built-in subscriber fields + the tenant's own
                              custom client attributes (built-ins win a clash)
   service.<attr>             the client_service itself
@@ -721,7 +723,7 @@ def _refusals(db: Session, client_service: Any, purpose: str,
     return list(unique.values())
 
 
-def service_variables(client_service) -> "tuple[Dict[str, Any], List[Dict[str, Any]]]":
+def service_variables(client_service, target_plan=None) -> "tuple[Dict[str, Any], List[Dict[str, Any]]]":
     """The variables fixed for a service: service.*, client.* (built-ins and
     the tenant's custom fields) and service_plan.* (including per-service plan
     parameters). Returns (variables, missing_service_params).
@@ -757,14 +759,21 @@ def service_variables(client_service) -> "tuple[Dict[str, Any], List[Dict[str, A
                 continue
             shared[token] = value
 
-    plan = getattr(client_service, "service_plan", None)
-    if plan is not None:
-        shared["service_plan.id"] = str(plan.id)
-        shared["service_plan.name"] = plan.name or ""
+    current = getattr(client_service, "service_plan", None)
+    # Doc 85: a plan-change order renders service_plan.* from the TARGET plan
+    # and old_plan.* from the service's current plan. Without a target
+    # old_plan.* is simply not emitted, so a playbook reading it is refused
+    # (UNRESOLVED_TOKEN) instead of rendering a guess.
+    plan = target_plan if target_plan is not None else current
+    service_values = _service_param_values(client_service)
+
+    def plan_frame(prefix, plan, record_missing):
+        shared[f"{prefix}.id"] = str(plan.id)
+        shared[f"{prefix}.name"] = plan.name or ""
         if plan.download_mbps is not None:
-            shared["service_plan.download_mbps"] = plan.download_mbps
+            shared[f"{prefix}.download_mbps"] = plan.download_mbps
         if plan.upload_mbps is not None:
-            shared["service_plan.upload_mbps"] = plan.upload_mbps
+            shared[f"{prefix}.upload_mbps"] = plan.upload_mbps
         # Tenant-authored rows land under the plan's own namespace instead of
         # being flattened into the global one, so a plan parameter can never
         # collide with (or shadow) a system variable.
@@ -773,25 +782,30 @@ def service_variables(client_service) -> "tuple[Dict[str, Any], List[Dict[str, A
         # service, and still resolves under the plan's namespace: the playbook
         # author writes {{service_plan.<key>}} either way and never has to edit
         # a template when a parameter's scope changes.
-        service_values = _service_param_values(client_service)
         for key, value, scope in iter_provisioning_params(plan.provisioning_params):
             if scope == SCOPE_SERVICE:
                 value = service_values.get(key)
                 if _is_blank(value):
                     # Recorded, not raised: whether this is fatal depends on
                     # the playbook actually referencing it (checked below).
-                    missing_service_params.append({
-                        "code": "MISSING_SERVICE_PARAM",
-                        "key": key,
-                        "token": f"service_plan.{key}",
-                        "service_plan_name": plan.name,
-                        "detail": (
-                            f"'{key}' is declared per-service on plan "
-                            f"'{plan.name}' but this service has no value for it"
-                        ),
-                    })
+                    if record_missing:
+                        missing_service_params.append({
+                            "code": "MISSING_SERVICE_PARAM",
+                            "key": key,
+                            "token": f"{prefix}.{key}",
+                            "service_plan_name": plan.name,
+                            "detail": (
+                                f"'{key}' is declared per-service on plan "
+                                f"'{plan.name}' but this service has no value for it"
+                            ),
+                        })
                     continue
-            shared[f"service_plan.{key}"] = value
+            shared[f"{prefix}.{key}"] = value
+
+    if plan is not None:
+        plan_frame("service_plan", plan, True)
+    if target_plan is not None and current is not None:
+        plan_frame("old_plan", current, False)
     return shared, missing_service_params
 
 
@@ -801,6 +815,7 @@ def resolve_provisioning(
     purpose: str = PURPOSE_ACTIVATION,
     *,
     dry_run: bool = False,
+    target_plan: Optional[Any] = None,
 ) -> ResolvedProvisioning:
     """Resolve a service's configuration path, its per-node playbooks and its
     variable frames — or raise ResolutionError.
@@ -825,6 +840,9 @@ def resolve_provisioning(
     latest_swap_event; with no such event a dry run stands the current CPE in
     for the old one, and a live run raises RESOLUTION_FAILED / OLD_CPE_NOT_SET.
     `dry_run` matters for nothing else.
+
+    `target_plan` (doc 85, PLAN_CHANGE): service_plan.* renders from it and
+    old_plan.* from the service's current plan (see service_variables).
 
     Step 6 preserves the pre-existing fatality posture exactly: ACTIVATION
     fails visibly (a half-provisioned install is worse than a refused one),
@@ -915,7 +933,7 @@ def resolve_provisioning(
     for n in steps:
         n.playbook_version = playbooks[n.playbook_id].version
 
-    shared, missing_service_params = service_variables(client_service)
+    shared, missing_service_params = service_variables(client_service, target_plan)
 
     # cpe.* — the leaf that triggered the run. Always path[0]; ordering is
     # leaf -> root by contract, not by luck.

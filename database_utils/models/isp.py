@@ -98,9 +98,13 @@ PURPOSE_CPE_SWAP = 'CPE_SWAP'
 # expires_at; BOOST_END restores the plan speeds.
 PURPOSE_BOOST = 'BOOST'
 PURPOSE_BOOST_END = 'BOOST_END'
+# Doc 85 (tt1): move an ACTIVE service to another plan. Only a plan-change
+# order starts it (service_plan.* renders the target, old_plan.* the current
+# plan); writes no status.
+PURPOSE_PLAN_CHANGE = 'PLAN_CHANGE'
 CANONICAL_PLAYBOOK_PURPOSES = (
     PURPOSE_ACTIVATION, PURPOSE_SUSPENSION, PURPOSE_REACTIVATION, PURPOSE_DEPROVISION,
-    PURPOSE_CPE_SWAP, PURPOSE_BOOST, PURPOSE_BOOST_END,
+    PURPOSE_CPE_SWAP, PURPOSE_BOOST, PURPOSE_BOOST_END, PURPOSE_PLAN_CHANGE,
 )
 PLAYBOOK_PURPOSE_PATTERN = r'^[A-Z][A-Z0-9_]{0,49}$'
 
@@ -145,6 +149,7 @@ PURPOSE_TO_STATUS = {
     PURPOSE_CPE_SWAP: None,
     PURPOSE_BOOST: None,
     PURPOSE_BOOST_END: None,
+    PURPOSE_PLAN_CHANGE: None,
 }
 
 # Legal status writes. CANCELLED is terminal — a cancelled service is never
@@ -184,7 +189,7 @@ def purpose_allowed_for_status(purpose, current_status) -> bool:
          `POST /client-services/{id}/reactivate` endpoint has always rejected
          this ("Only SUSPENDED services can be reactivated"); both paths share
          `_apply_reactivation`, so they must agree.
-      3. CPE_SWAP, BOOST, BOOST_END — special-cased like ACTIVATION (write no
+      3. CPE_SWAP, BOOST, BOOST_END, PLAN_CHANGE — special-cased like ACTIVATION (write no
          status): legal ONLY from ACTIVE (doc 53 DC1, doc 63-workflow-engine
          D13). Without the branch their None target would return False forever.
       4. Any other canonical purpose — legal iff its target status is a legal
@@ -217,7 +222,7 @@ def purpose_allowed_for_status(purpose, current_status) -> bool:
         # bills a subscriber whose install never happened.
         return status == ClientServiceStatus.SUSPENDED
 
-    if key in (PURPOSE_CPE_SWAP, PURPOSE_BOOST, PURPOSE_BOOST_END):
+    if key in (PURPOSE_CPE_SWAP, PURPOSE_BOOST, PURPOSE_BOOST_END, PURPOSE_PLAN_CHANGE):
         return status == ClientServiceStatus.ACTIVE
 
     if key not in PURPOSE_TO_STATUS:

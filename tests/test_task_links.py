@@ -119,6 +119,8 @@ def test_revision_and_model_agree_on_the_indexes():
     assert set(tk2._NEW_INDEXES) == model_indexes - {
         "ix_task_company_scheduled_date", "ix_task_company_id", "ix_task_company_status",
         "ix_task_provisioning_run_id",
+        # tt1_task_types
+        "ix_task_task_type_id", "ix_task_target_service_plan_id",
     }
 
 

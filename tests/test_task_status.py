@@ -54,8 +54,10 @@ def test_ts1_sits_on_tr1():
 
 def test_status_set_is_the_same_everywhere():
     ts1 = _ts1()
-    assert ts1.TASK_STATUSES == TASK_STATUSES == ("PENDING", "ASSIGNED", "IN_PROGRESS", "DONE")
-    assert ts1._TASK_STATUS_CHECK == _TASK_STATUS_CHECK
+    # ts1 froze the four values; tt1_task_types widened the model and the CHECK
+    # with CANCELLED (tests/test_tt1_task_types.py pins that revision).
+    assert ts1.TASK_STATUSES == ("PENDING", "ASSIGNED", "IN_PROGRESS", "DONE")
+    assert TASK_STATUSES == ts1.TASK_STATUSES + ("CANCELLED",)
     for value in TASK_STATUSES:
         assert f"'{value}'" in _TASK_STATUS_CHECK
 
@@ -75,12 +77,12 @@ def test_model_column_check_and_index():
 
 # --- schemas ---
 
-def test_schemas_accept_the_four_values_and_reject_others():
+def test_schemas_accept_the_known_values_and_reject_others():
     for value in TASK_STATUSES:
         assert TaskCreate(name="x", status=value).status == value
     assert TaskCreate(name="x").status is None
     with pytest.raises(ValidationError):
-        TaskCreate(name="x", status="CANCELLED")
+        TaskCreate(name="x", status="BOGUS")
     with pytest.raises(ValidationError):
         TaskMove(status="TODO")
     assert TaskMove(status="DONE").position is None
@@ -103,7 +105,7 @@ def test_derive_status(current, has_tech, expected):
 
 def test_derive_status_rejects_unknown_values():
     with pytest.raises(ValueError):
-        derive_status("CANCELLED", False)
+        derive_status("BOGUS", False)
 
 
 # --- workflow engine ---
@@ -138,7 +140,7 @@ def test_create_task_keeps_an_explicit_in_progress(db, plant):
     result = _execute_create_task(db, {"name": "a", "status": "IN_PROGRESS"}, {}, plant.company_id)
     assert _created(db, result).status == "IN_PROGRESS"
     with pytest.raises(ValueError, match="invalid status"):
-        _execute_create_task(db, {"name": "a", "status": "CANCELLED"}, {}, plant.company_id)
+        _execute_create_task(db, {"name": "a", "status": "BOGUS"}, {}, plant.company_id)
 
 
 

@@ -406,3 +406,38 @@ def test_client_code_is_a_builtin_variable_and_wins_a_collision(db, plant):
     )
     v = resolve_provisioning(db, _detached_service(plant, client)).shared_variables
     assert v["client.code"] == "CO0648"
+
+
+# ------------------------------------------------- PLAN_CHANGE old_plan.* (doc 85)
+
+def _plan_change_playbook(plant, template):
+    pb = plant._playbook("onu-plan-change", {"steps": [
+        {"name": "s", "driver": "simulator", "template": template}]})
+    plant.bind_type(plant.types["ONU"], "PLAN_CHANGE", pb)
+
+
+def test_plan_change_renders_target_as_service_plan_and_current_as_old_plan(db, plant):
+    from database_utils.models.isp import ServicePlan
+    _plan_change_playbook(plant, "{{service_plan.download_mbps}} {{old_plan.download_mbps}}")
+    target = ServicePlan(id=uuid.uuid4(), company_id=plant.company_id,
+                         name="Fibra 300", download_mbps=300, upload_mbps=50)
+    db.add(target)
+    db.flush()
+    v = resolve_provisioning(db, plant.service, "PLAN_CHANGE", target_plan=target).shared_variables
+    assert v["service_plan.download_mbps"] == 300 and v["service_plan.name"] == "Fibra 300"
+    assert v["old_plan.download_mbps"] == 100 and v["old_plan.name"] == "Fibra 100"
+    assert v["old_plan.id"] == str(plant.plan.id)
+
+
+def test_old_plan_without_a_target_is_a_resolution_error(db, plant):
+    _plan_change_playbook(plant, "{{old_plan.download_mbps}}")
+    with pytest.raises(ResolutionError) as exc:
+        resolve_provisioning(db, plant.service, "PLAN_CHANGE")
+    assert exc.value.code == "RESOLUTION_FAILED"
+    assert any(e["code"] == "UNRESOLVED_TOKEN" and e["token"] == "old_plan.download_mbps"
+               for e in exc.value.errors)
+
+
+def test_without_a_target_service_plan_is_the_current_plan(db, plant):
+    v = resolve_provisioning(db, plant.service).shared_variables
+    assert v["service_plan.download_mbps"] == 100 and "old_plan.id" not in v

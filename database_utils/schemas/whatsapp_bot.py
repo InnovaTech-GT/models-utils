@@ -42,6 +42,8 @@ class CreateTaskOption(_OptionBase):
     type: Literal["CREATE_TASK"]
     job_kind: TaskJobKind
     task_name: str = Field(min_length=1, max_length=120)
+    # tt1: optional tenant subtype (task_type.key) of job_kind.
+    task_type_key: Optional[str] = Field(default=None, max_length=40)
     # true = solo para clientes verificados (número registrado o NIT/DPI).
     requires_client: bool = True
     confirmation_text: Optional[str] = Field(default=None, max_length=1024)
