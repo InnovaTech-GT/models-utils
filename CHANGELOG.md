@@ -15,6 +15,8 @@ API keys and Telegram links (`auth_refresh_token.client_type` `api` / `bot`).
 - `ak1` (SG-03): `auth_refresh_token.client_type` also accepts `api` (personal API key: never rotated,
   `jti = sha256(key)`, 100-year expiry) and `bot` (Telegram link families); new `RefreshToken.name`
   VARCHAR(60) (the key's label). `REFRESH_CLIENT_TYPES`, `API_KEY_CLIENT_TYPE_CHECK` in `models.auth`.
+- `ot1` (OT-03): `OFFICE_ACTIONS` += `TERMINATE_REQUESTED`; `ck_task_office_action` re-created with seven
+  actions (NOT VALID, then VALIDATE). Downgrade refuses while such a task exists.
 
 ## [6.49.0] - T5, payment void requests (Alembic `pv1_payment_void_request`)
 
