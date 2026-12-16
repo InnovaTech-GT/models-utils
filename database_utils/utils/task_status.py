@@ -3,6 +3,9 @@
 PENDING and ASSIGNED are not chosen by hand: they follow whether the task has
 a technician. IN_PROGRESS and DONE are only ever set explicitly, and a task in
 either of them keeps its status when technicians change.
+
+tt1: CANCELLED is closed like DONE: sticky (assignee changes never reopen it)
+and in neither OPEN_STATUSES nor ASSIGNMENT_STATUSES.
 """
 from typing import Optional
 

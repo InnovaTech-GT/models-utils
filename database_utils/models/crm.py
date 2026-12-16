@@ -94,6 +94,9 @@ class TaskJobKind(str, enum.Enum):
     RELOCATION = "RELOCATION"
     # pa1 (doc 56): a technician reconnects a manual plan after payment.
     RECONNECT = "RECONNECT"
+    # tt1 (doc 85, plan change orders): move a service to another plan. Set by
+    # the backend plan-change builders only; a task_type may not carry it.
+    PLAN_CHANGE = "PLAN_CHANGE"
 
 
 class TaskLinkedObjectType(str, enum.Enum):
@@ -530,19 +533,58 @@ class ClientCustomFieldValue(Base):
 # the assignment, see utils/task_status.py), IN_PROGRESS and DONE are set
 # explicitly. Mirrored byte-for-byte by the revision; pinned by
 # tests/test_task_status.py.
-TASK_STATUSES = ("PENDING", "ASSIGNED", "IN_PROGRESS", "DONE")
-_TASK_STATUS_CHECK = "status IN ('PENDING','ASSIGNED','IN_PROGRESS','DONE')"
+# tt1_task_types widens it with CANCELLED (closed like DONE, never reopened).
+TASK_STATUSES = ("PENDING", "ASSIGNED", "IN_PROGRESS", "DONE", "CANCELLED")
+_TASK_STATUS_CHECK = "status IN ('PENDING','ASSIGNED','IN_PROGRESS','DONE','CANCELLED')"
 
 # nm1_network_managed (doc 71 §4.1): what an office task asks the back office
 # to do on the network for an unmanaged service, or RUN_BY_HAND (a failed run
 # closed by hand). A CHECK-constrained string, never a PG enum; the CHECK also
 # forces job_kind NULL, so an office task can never reach dispatch or tecnicos.
-OFFICE_ACTIONS = ("NETWORK_CUT", "NETWORK_RECONNECT", "NETWORK_REMOVE", "NETWORK_SWAP", "RUN_BY_HAND")
+# tt1 (doc 85): NETWORK_PLAN_CHANGE = a plan change the system lane could not run.
+OFFICE_ACTIONS = ("NETWORK_CUT", "NETWORK_RECONNECT", "NETWORK_REMOVE", "NETWORK_SWAP",
+                  "RUN_BY_HAND", "NETWORK_PLAN_CHANGE")
 _OFFICE_ACTION_CHECK = (
     "office_action IS NULL OR (office_action IN ("
     + ",".join(f"'{a}'" for a in OFFICE_ACTIONS)
     + ") AND job_kind IS NULL)"
 )
+
+# tt1 (doc 85): a plan-change order carries its target plan. COALESCE: a bare
+# `job_kind = 'PLAN_CHANGE' OR office_action = ...` is NULL (passes) when both are NULL.
+_TASK_TARGET_PLAN_CHECK = (
+    "target_service_plan_id IS NULL OR COALESCE(CAST(job_kind AS TEXT), '') = 'PLAN_CHANGE' "
+    "OR COALESCE(office_action, '') = 'NETWORK_PLAN_CHANGE'"
+)
+
+
+class TaskType(Base):
+    """tt1_task_types (doc 86d): a per-tenant subtype of a fixed TaskJobKind
+    ("Falla de internet" under FAULT). `task.job_kind` stays equal to
+    `job_kind` here (set by the backend from the type). job_kind is a plain
+    string validated against TaskJobKind (CHECK in the revision); PLAN_CHANGE
+    is refused by the schema."""
+    __tablename__ = "task_type"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=now_gt, onupdate=now_gt)
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=False, index=True)
+    key = Column(String(40), nullable=False)
+    name = Column(String(80), nullable=False)
+    job_kind = Column(String(20), nullable=False)
+    requires_reason = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    active = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    position = Column(Integer, nullable=False, default=0, server_default="0")
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "key", name="uq_task_type_company_key"),
+        CheckConstraint(
+            "job_kind IN (" + ",".join(
+                f"'{k.value}'" for k in TaskJobKind if k is not TaskJobKind.PLAN_CHANGE) + ")",
+            name="ck_task_type_job_kind"),
+    )
 
 
 class Task(Base):
@@ -592,6 +634,14 @@ class Task(Base):
     completed_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
     completion_note = Column(String(500), nullable=True)
+    # tt1_task_types: the tenant's subtype of job_kind, and the reason the type
+    # (requires_reason) or a cancel asks for.
+    task_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("task_type.id", ondelete="SET NULL"), nullable=True, index=True)
+    reason = Column(String(500), nullable=True)
+    # tt1 (doc 85): the plan a PLAN_CHANGE / NETWORK_PLAN_CHANGE order moves to.
+    target_service_plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("service_plan.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     # tk2_task_links (doc 04 §2.3): the Figma form writes client + service +
     # device + parent node SIMULTANEOUSLY, which the single polymorphic
@@ -626,6 +676,8 @@ class Task(Base):
     creator = relationship("User", foreign_keys=[created_by])
     assignees = relationship("User", secondary="task_assignee")
     closeout = relationship("TaskCloseout", back_populates="task", uselist=False, cascade="all, delete-orphan")
+    # lazy select: list endpoints must joinedload it.
+    task_type = relationship("TaskType", foreign_keys=[task_type_id])
     client = relationship("Client", foreign_keys=[client_id])
     client_service = relationship("ClientService", foreign_keys=[client_service_id])
     device_category = relationship("DeviceCategory", foreign_keys=[device_category_id])
@@ -651,6 +703,7 @@ class Task(Base):
         Index("ix_task_company_status", "company_id", "status"),
         CheckConstraint(_TASK_STATUS_CHECK, name="ck_task_status"),
         CheckConstraint(_OFFICE_ACTION_CHECK, name="ck_task_office_action"),
+        CheckConstraint(_TASK_TARGET_PLAN_CHECK, name="ck_task_target_plan"),
     )
 
 

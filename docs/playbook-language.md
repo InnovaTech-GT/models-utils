@@ -360,7 +360,7 @@ swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no 
 - **Capture `code`** may not be an engine failure code (`COMMAND_TIMEOUT`, `DEVICE_BUSY`, `CAPTURE_NOT_FOUND`,
   `THRESHOLD_VIOLATED`, ... see `RESERVED_CAPTURE_CODES`).
 - **`only_if {value, equals | not_equals}`**: a false condition SKIPS the step (never undone). `value` is exactly
-  one `service_plan.* | service.* | client.* | cpe.* | old_cpe.*` token (`default:` allowed); operands are static
+  one `service_plan.* | service.* | client.* | cpe.* | old_cpe.* | old_plan.*` token (`default:` allowed); operands are static
   strings of at most 64 characters. Refused in rollback and on manual steps.
 - **`run_order`** (`core_first` | `edge_first`, definition level): overrides the purpose's default device order;
   when the playbooks of one path disagree, `core_first` wins. Not warned about.
@@ -369,3 +369,8 @@ swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no 
 - **Stored CR pair**: `{{acs.cr_username}}` / `{{acs.cr_password}}` are the CPE's stored, envelope-encrypted
   pair (`acs_bootstrap.cr_credentials`), minted once by the first live run that reads them and reused after.
   Dry runs and PRECHECK never mint. The worker's per-run random pair is only a fallback.
+
+
+## `old_plan.*` (PLAN_CHANGE, doc 85)
+
+`resolve_provisioning(..., target_plan=plan)` renders `service_plan.*` from the target plan and `old_plan.*` (id, name, download_mbps, upload_mbps, the plan's parameters) from the service's current plan. Without `target_plan`, `old_plan.*` is not emitted, so a playbook that reads it is refused with `UNRESOLVED_TOKEN`. Purpose `PLAN_CHANGE` is canonical, writes no status and is legal only from ACTIVE.

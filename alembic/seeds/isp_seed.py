@@ -74,6 +74,10 @@ ISP_PERMISSIONS = [
     # ADMIN converges via the `*` step, custom office roles may be granted it.
     # pa1_plan_network_automation.CANCEL_PERMISSION must stay equal to this row.
     {"name": "client_services.cancel", "resource": "client_services", "action": "cancel", "description": "Cancel a subscriber service"},
+    # tt1 (doc 85): moving a service to a cheaper or same-price plan. ADMIN only
+    # (converges via `*`); upgrades need only tasks.create. Must equal
+    # tt1_task_types.DOWNGRADE_PERMISSION.
+    {"name": "client_services.downgrade", "resource": "client_services", "action": "downgrade", "description": "Move a service to a cheaper or same-price plan"},
     # Inventory
     {"name": "device_types.create", "resource": "device_types", "action": "create", "description": "Create device catalog entries"},
     {"name": "device_types.read", "resource": "device_types", "action": "read", "description": "View device catalog"},
