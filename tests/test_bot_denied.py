@@ -81,3 +81,14 @@ def test_has_permission_false_for_delegated_denied(db):
 
 def test_channel_denies_is_false_without_a_channel():
     assert not channel_denies("payments.refund")
+
+
+def test_require_roles_refuses_delegated(db):
+    from database_utils.dependencies.auth import require_roles
+    user = _make_admin_user(db)
+    check = require_roles(["ADMIN"])
+    assert asyncio.run(check(user)).id == user.id  # plain: admin passes
+    request_channel_context.set("telegram")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(check(user))
+    assert exc.value.status_code == 403 and exc.value.detail == CHANNEL_NOT_ALLOWED_DETAIL

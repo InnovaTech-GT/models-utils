@@ -431,6 +431,13 @@ def require_roles(allowed_roles: List[str]) -> Callable:
         Raises:
             HTTPException: If user role not in allowed_roles
         """
+        # D4: a delegated chat token never passes a role-based check.
+        from database_utils.utils.logging_utils import request_channel
+        from database_utils.utils.permission_utils import CHANNEL_NOT_ALLOWED_DETAIL
+
+        if request_channel():
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=CHANNEL_NOT_ALLOWED_DETAIL)
+
         # Get user's role names from many-to-many relationship
         user_role_names = [role.name for role in user.roles]
 
