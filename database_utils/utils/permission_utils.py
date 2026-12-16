@@ -20,6 +20,28 @@ PLAYBOOKS_MANAGED_DETAIL = {"code": "PLAYBOOKS_MANAGED",
                             "message": "Uplink administra los playbooks de esta empresa."}
 
 
+# SG-06: a delegated chat token (`ch` claim, e.g. Telegram) acts as the user
+# but may not do the high-impact approvals, user/role/integration admin: those
+# stay web-only. Checked in PermissionChecker.has_permission (the single choke
+# point every permission path goes through), in require_permission (explicit
+# message) and in get_admin_user.
+BOT_DENIED_PERMISSIONS = frozenset({"payments.void.approve", "payments.refund", "cash_sessions.review"})
+BOT_DENIED_PREFIXES = ("users.", "roles.", "integrations.")
+CHANNEL_NOT_ALLOWED_DETAIL = {"code": "CHANNEL_NOT_ALLOWED",
+                              "message": "Esta acción solo se puede hacer desde la web."}
+
+
+def channel_denies(permission_name: str) -> bool:
+    """True when the current request is a delegated chat token and
+    `permission_name` is web-only. False for every plain token."""
+    from database_utils.utils.logging_utils import request_channel
+
+    return bool(request_channel()) and (
+        permission_name in BOT_DENIED_PERMISSIONS
+        or permission_name.startswith(BOT_DENIED_PREFIXES)
+    )
+
+
 def denied_permissions(user) -> frozenset:
     """Permissions the user's roles may grant but the company may not use (doc 70 §4)."""
     # getattr: duck-typed users (tests, service principals) without the ORM
@@ -133,6 +155,10 @@ class PermissionChecker:
         Check if a user has a specific permission.
         permission_name format: 'resource.action' (e.g., 'clients.read', 'orders.create')
         """
+        # SG-06: web-only permissions are denied to a delegated chat token.
+        if channel_denies(permission_name):
+            return False
+
         # doc 70 §4: the managed-playbooks overlay wins over every grant, `*` included.
         if _overlay_denies(denied_permissions(user), permission_name):
             return False
@@ -262,6 +288,11 @@ def require_permission(permission_name: str, get_db_func):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Account has been deactivated"
             )
+
+        # SG-06: web-only permission on a delegated chat token. Explicit code so
+        # the agent can answer the user.
+        if channel_denies(permission_name):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=CHANNEL_NOT_ALLOWED_DETAIL)
 
         # doc 70 §5.1: a superadmin acting inside a tenant gets a fixed,
         # company-scoped permission set, never their own.

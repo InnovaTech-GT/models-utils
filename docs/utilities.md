@@ -603,3 +603,11 @@ The `acs.*` namespace (doc 42 §9.7, doc 42c §5): values an OLT step pushes to 
 - `utils/task_status.py`: CANCELLED is sticky in `derive_status` and in neither `OPEN_STATUSES` nor `ASSIGNMENT_STATUSES`.
 - `utils/workflow_events.EVENT_NAMES` += `task.cancelled` (notification/outbox only, not a workflow trigger).
 - `utils/provisioning_resolution.service_variables(cs, target_plan=None)` / `resolve_provisioning(..., target_plan=None)`: see `old_plan.*` in [playbook-language.md](playbook-language.md).
+
+
+### Delegated chat tokens (ul1, 6.51.0, SG-06)
+
+- `jwt_utils.create_access_token(user, expires_minutes=None, sid=None, extra_claims=None)`: extra claims merge into the payload (the gateway's token carries `ch="telegram"`); `RESERVED_CLAIMS` (`id`, `roles`, `company_id`, `is_super_admin`, `type`, `sid`, `exp`) raise `ValueError`.
+- `logging_utils.request_channel_context` / `request_channel()`: the request's `ch` claim; `clear_request_context()` resets it. `sessions.check_session` sets it on EVERY authenticated request (None for a plain token), so it never carries over; it is set by an async dependency and is visible in sync endpoints (they run in a copy of the context).
+- `audit_utils.create_audit_log`: when a channel is set, `details` gains `via` (`{"via": "telegram"}`).
+- `permission_utils`: `BOT_DENIED_PERMISSIONS` (`payments.void.approve`, `payments.refund`, `cash_sessions.review`), `BOT_DENIED_PREFIXES` (`users.`, `roles.`, `integrations.`), `CHANNEL_NOT_ALLOWED_DETAIL` (`{"code": "CHANNEL_NOT_ALLOWED", "message": ...}`), `channel_denies(name)`. `PermissionChecker.has_permission` returns False for them while a channel is set (the single choke point, so `require_all_permissions`, `require_any_permission`, `assert_office` and inline checks are covered); `require_permission` answers 403 `CHANNEL_NOT_ALLOWED`; `dependencies.auth.get_admin_user` refuses any delegated token with the same 403.

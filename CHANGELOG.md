@@ -5,6 +5,21 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.51.0] - CSR T6b, Telegram staff links (Alembic `ul1_user_channel_link`)
+
+One additive revision (chained on `ot1_office_terminate`); pushing runs `migrate.yml`. Re-pin `backend-erp`,
+`auth-erp` and `provisioning-worker` to the same SHA.
+
+### Added
+- `UserChannelLink` (`user_channel_link`, SG-06): CODE -> PENDING -> ACTIVE / REVOKED, two partial uniques
+  (one live link per Telegram account per company, one per user and channel). `LINK_CHANNELS`, `LINK_STATUSES`.
+- Delegated-token plumbing: `create_access_token(..., extra_claims=)` (reserved claims refused),
+  `request_channel_context` / `request_channel()` (set by `check_session` on every request, reset by
+  `clear_request_context`), `create_audit_log` adds `details.via` when a channel is set.
+- Deny list: `BOT_DENIED_PERMISSIONS`, `BOT_DENIED_PREFIXES`, `CHANNEL_NOT_ALLOWED_DETAIL`, `channel_denies`;
+  `PermissionChecker.has_permission` returns False for them on a delegated token, `require_permission` and
+  `get_admin_user` answer 403 `CHANNEL_NOT_ALLOWED`. A plain token is unaffected.
+
 ## [6.50.0] - CSR T6a, API keys + office terminate (Alembic `ak1_api_keys`, `ot1_office_terminate`)
 
 Both revisions are additive, no data fix; pushing runs `migrate.yml`. Re-pin `backend-erp`, `auth-erp` and
