@@ -1,6 +1,6 @@
 """tt1_task_types on a real Postgres: the widened CHECKs validate, CANCELLED and
 plan-change rows are accepted/refused as designed, the permission is granted to
-ADMIN only, the downgrade refuses while CANCELLED / NETWORK_PLAN_CHANGE rows
+ADMIN only, the downgrade refuses while CANCELLED / NETWORK_PLAN_CHANGE / PLAN_CHANGE rows
 exist, and downgrade/upgrade round-trips to VALIDATED constraints.
 
 Needs PG_TEST_URL at the tt1 head. The round trip commits, so it cleans up and
@@ -134,6 +134,11 @@ def test_round_trip_and_downgrade_refusals():
                 run("downgrade")
             with c.begin():
                 _x(c, "DELETE FROM task WHERE id = :i", i=order)
+                field_order = _task(c, co, job_kind="PLAN_CHANGE")
+            with pytest.raises(RuntimeError, match=r"1 PLAN_CHANGE task"):
+                run("downgrade")
+            with c.begin():
+                _x(c, "DELETE FROM task WHERE id = :i", i=field_order)
             run("downgrade")
             with c.begin():
                 assert _x(c, "SELECT to_regclass('task_type')").scalar() is None
