@@ -344,8 +344,8 @@ swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no 
 
 ## T3 (6.47.0): PRECHECK, `read_only`, `only_if`, `run_order`, capture `code`, the stored CR pair
 
-- **`read_only`** (preconditions only): the step only reads. `READ_ONLY_NOT_ALLOWED` for tr069, onu_web, manual
-  and snmp steps, `undoes`, and an http step whose `request.method` is not an explicit GET/HEAD;
+- **`read_only`** (preconditions only): the step only reads. `READ_ONLY_NOT_ALLOWED` for tr069, onu_web, manual,
+  snmp and connection_request steps, `config_mode: true`, `undoes`, and an http step whose `request.method` is not an explicit GET/HEAD;
   `READ_ONLY_USES_SECRET` when any string reads `secret.`, `credential.`, `acs.`, a secret-named or a declared
   secret input. Unmarked preconditions get the info warning `PRECONDITION_NOT_READ_ONLY`. Put the checks that do
   not depend on what the run configures in `preconditions` and mark them: only those can run in a PRECHECK.
@@ -354,7 +354,11 @@ swap or a PREP never pushes a different PPPoE password. Opt-in per playbook, no 
   models side: `create_run(mode="PRECHECK")` plans only the PRECONDITIONS entries, enforces the kill switch and
   device-type opt-out but not `DRY_RUN_REQUIRED`, judges only the inputs read_only steps reference (a PRECHECK
   carries no inputs), stops at the first failure, never stamps `last_dry_run_version`, never resolves or mints
-  anything in the ACS, and refuses `PRECHECK_EMPTY` when nothing would run. Key suffix `-precheck`.
+  anything in the ACS, and refuses `PRECHECK_EMPTY` when nothing would run. Key suffix `-precheck`. An entry is planned only if it has a
+  step the worker executes (read_only, ping, the probe); a leading CLI precondition that is not read_only forces
+  the probe. `old_cpe.*` resolves live: a CPE_SWAP PRECHECK without a recorded swap is `OLD_CPE_NOT_SET`.
+- **Capture `code`** may not be an engine failure code (`COMMAND_TIMEOUT`, `DEVICE_BUSY`, `CAPTURE_NOT_FOUND`,
+  `THRESHOLD_VIOLATED`, ... see `RESERVED_CAPTURE_CODES`).
 - **`only_if {value, equals | not_equals}`**: a false condition SKIPS the step (never undone). `value` is exactly
   one `service_plan.* | service.* | client.* | cpe.* | old_cpe.*` token (`default:` allowed); operands are static
   strings of at most 64 characters. Refused in rollback and on manual steps.

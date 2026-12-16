@@ -274,6 +274,12 @@ def _needs_probe(definition: Dict[str, Any], cpe_not_up_yet: bool) -> bool:
     return not (pre and pre[0].get("driver") in CLI_DRIVERS)
 
 
+def _precheck_runs(step: Dict[str, Any]) -> bool:
+    """Mirrors the worker's _precheck_allowed: read_only, ping and the probe run."""
+    return (bool(step.get("read_only")) or step.get("driver") == "ping"
+            or step.get("name") == SESSION_PROBE_STEP)
+
+
 def _step_labels(steps: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     # doc 42d §4.3: a manual step's plan entry carries kind "manual" (the
     # progress view copies it to the step row); other entries are unchanged.
@@ -710,7 +716,10 @@ def create_run(
     precheck = mode == ProvisioningRunMode.PRECHECK.value
     if precheck:
         dry_run = True  # a PRECHECK is a dry run that executes its read-only steps live
-    resolved = resolution or resolve_provisioning(db, client_service, purpose, dry_run=dry_run)
+    # A PRECHECK resolves with live semantics: its forced dry_run must not let
+    # old_cpe.* stand in for a swap that was never recorded (OLD_CPE_NOT_SET).
+    resolved = resolution or resolve_provisioning(
+        db, client_service, purpose, dry_run=dry_run and not precheck)
     gate_errors = run_gate_failures(db, resolved, dry_run, precheck=precheck)
     if gate_errors:
         raise ProvisioningGateError(gate_errors)
@@ -729,7 +738,14 @@ def create_run(
         for node in ordered:
             d = definitions[str(node.playbook_id)]
             probe = phase == PHASE_PRECONDITIONS and _needs_probe(d, bring_up and node.position == 0)
+            if precheck and phase == PHASE_PRECONDITIONS:
+                first = (d.get("preconditions") or [{}])[0]
+                # A leading CLI step that is not read_only is skipped, so the
+                # probe is what proves connectivity.
+                probe = probe or (first.get("driver") in CLI_DRIVERS and not first.get("read_only"))
             steps = job_steps(d, phase, probe=probe)
+            if precheck and not any(_precheck_runs(s) for s in steps):
+                continue  # nothing here the worker would execute
             if steps:
                 plan.append(_plan_entry(node, phase, steps, probe))
     if precheck:

@@ -181,3 +181,23 @@ def test_provision_in_accepts_precheck():
     assert ClientServiceProvisionIn(mode="PRECHECK").mode == "PRECHECK"
     with pytest.raises(ValidationError):
         ClientServiceProvisionIn(mode="BOGUS")
+
+
+# ------------------------------------------------------------- review fixes
+
+@pytest.mark.parametrize("code", ["COMMAND_TIMEOUT", "DEVICE_BUSY", "CONNECT_TIMEOUT", "AUTH_FAILED",
+                                  "THRESHOLD_VIOLATED", "CAPTURE_NOT_FOUND", "VALIDATION_FAILED",
+                                  "STEP_FAILED"])
+def test_capture_code_engine_collision_refused(code):
+    _err(_with_cap(_cap(code=code)), "engine failure code")
+
+
+def test_read_only_connection_request_refused():
+    _err(_d(preconditions=[{"name": "t", "driver": "connection_request", "request": {"serial": "x"}, "read_only": True}]),
+         "READ_ONLY_NOT_ALLOWED")
+
+
+def test_read_only_config_mode_refused():
+    d = _d(preconditions=[_pre(read_only=True, config_mode=True)],
+           session={"config_command": "configure terminal"})
+    _err(d, "config_mode")
