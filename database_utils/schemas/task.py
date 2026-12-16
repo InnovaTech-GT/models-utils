@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal, Optional, List
 from uuid import UUID
 from datetime import datetime
@@ -8,11 +8,53 @@ from datetime import datetime
 # the Python enum in Cycle 2 (revision c2d_graph_removal); the PG enum VALUE
 # stays forever (Postgres cannot DROP a label) but no schema/model code
 # references it anymore.
-from database_utils.models.crm import TaskLinkedObjectType
+from database_utils.models.crm import TaskJobKind, TaskLinkedObjectType
 
 # ts1_task_status: mirrors TASK_STATUSES / ck_task_status. A Literal so an
 # unknown value 422s at the API instead of reaching the CHECK.
-TaskStatus = Literal["PENDING", "ASSIGNED", "IN_PROGRESS", "DONE"]
+# tt1_task_types: CANCELLED is closed like DONE (office cancel, never reopened).
+TaskStatus = Literal["PENDING", "ASSIGNED", "IN_PROGRESS", "DONE", "CANCELLED"]
+
+# tt1: a task type subtypes one of the fixed job kinds. PLAN_CHANGE is only
+# ever set by the plan-change order builders (doc 85), so a type may not use it.
+TaskTypeJobKind = Literal[tuple(k.value for k in TaskJobKind if k is not TaskJobKind.PLAN_CHANGE)]  # type: ignore[valid-type]
+
+
+class TaskTypeLite(BaseModel):
+    id: UUID
+    key: str
+    name: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TaskTypeIn(BaseModel):
+    key: str = Field(min_length=1, max_length=40, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=80)
+    job_kind: TaskTypeJobKind
+    requires_reason: bool = False
+    active: bool = True
+    position: int = 0
+
+
+class TaskTypePatch(BaseModel):
+    # key and job_kind are immutable: tasks already point at the type.
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    requires_reason: Optional[bool] = None
+    active: Optional[bool] = None
+    position: Optional[int] = None
+
+
+class TaskTypeOut(BaseModel):
+    id: UUID
+    key: str
+    name: str
+    job_kind: str
+    requires_reason: bool
+    active: bool
+    position: int
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class TaskAssigneeSimple(BaseModel):
@@ -80,6 +122,15 @@ class TaskOut(TaskBase):
     completed_by: Optional[UUID] = None
     completed_by_name: Optional[str] = None
     completion_note: Optional[str] = None
+    # tt1: tenant subtype (joinedload on list endpoints) and the reason the
+    # type or a cancel recorded. Extra fields default None: older consumers
+    # keep parsing.
+    task_type: Optional[TaskTypeLite] = None
+    reason: Optional[str] = None
+    # tt1 (doc 85): plan-change orders. The two names are filled by the backend.
+    target_service_plan_id: Optional[UUID] = None
+    target_plan_name: Optional[str] = None
+    current_plan_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

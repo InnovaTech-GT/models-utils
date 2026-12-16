@@ -596,3 +596,10 @@ The `acs.*` namespace (doc 42 §9.7, doc 42c §5): values an OLT step pushes to 
 | `registration_conflict(db, company_id, serial, *, item_id=None)` | doc 73 §3.3 — read-only twin: `ACS_SERIAL_CLAIMED` when another tenant or a non-adoptable quarantine row holds the serial, else `None` |
 | `acs_url(settings)` | `provisioning_settings.acs_base_url` when set, else env `GENIEACS_CWMP_PUBLIC_URL` (Backend **and** ProvisionWorker carry it) |
 | `acs_values(db, company_id, serial, *, item_id=None, ensure=False) -> {key: value}` | Raises `ResolutionError` `ACS_NOT_CONFIGURED` (no URL, no/unreadable inform credential, no CPE serial), `ACS_SERIAL_CLAIMED` (the normalized serial is registered to another tenant **or quarantined** — the same rule as `POST /acs/registrations`' 409), `ACS_VALUE_UNSAFE` (a value outside `[A-Za-z0-9_.:/+-]{1,128}`). Returns `{url, inform_password}`. `ensure=True` creates/claims the tenant's registration (tags the device for the ACS) and stamps `inventory_item_id`; `ensure=False` writes nothing |
+
+
+### tt1 additions (6.48.0)
+
+- `utils/task_status.py`: CANCELLED is sticky in `derive_status` and in neither `OPEN_STATUSES` nor `ASSIGNMENT_STATUSES`.
+- `utils/workflow_events.EVENT_NAMES` += `task.cancelled` (notification/outbox only, not a workflow trigger).
+- `utils/provisioning_resolution.service_variables(cs, target_plan=None)` / `resolve_provisioning(..., target_plan=None)`: see `old_plan.*` in [playbook-language.md](playbook-language.md).

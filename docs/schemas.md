@@ -717,3 +717,8 @@ None — schemas are pure Python/Pydantic.
 - `inventory.py`: `InventoryItemUpdate.device_type_id` (optional UUID, the IN-05 retype; `extra` stays
   `ignore`).
 - `playbook.py`: `PlaybookSecret.stable`; `wait_seconds(step)` is public (`_wait_seconds` is an alias).
+
+
+### Task types (tt1, 6.48.0)
+
+`schemas/task.py`: `TaskStatus` += CANCELLED; `TaskTypeIn {key (^[a-z0-9][a-z0-9_-]*$, <=40), name (<=80), job_kind (any TaskJobKind except PLAN_CHANGE), requires_reason, active, position}`, `TaskTypePatch {name, requires_reason, active, position}`, `TaskTypeOut {id,key,name,job_kind,requires_reason,active,position}`, `TaskTypeLite {id,key,name}`; `TaskOut` += `task_type`, `reason`, `target_service_plan_id`, `target_plan_name`, `current_plan_name` (all default None; the two names are filled by backend-erp). `schemas/whatsapp_bot.CreateTaskOption` += optional `task_type_key`.
