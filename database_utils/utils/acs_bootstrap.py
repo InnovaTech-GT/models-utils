@@ -163,8 +163,14 @@ def _registration(db: Session, company_id, serial: str, *, item_id=None,
     elif own is not None:
         reg = own  # nobody holds the new serial: repoint the item's row
     elif ensure:
-        reg = AcsDeviceRegistration(id=uuid.uuid4(), company_id=company_id, serial_number=serial)
-        db.add(reg)
+        # A row added earlier in this unflushed transaction (autoflush is off),
+        # e.g. ensure then mint in one create_run: reuse it, never add a twin.
+        reg = next((r for r in db.new if isinstance(r, AcsDeviceRegistration)
+                    and r.company_id == company_id
+                    and (r.serial_number or "").upper() == serial), None)
+        if reg is None:
+            reg = AcsDeviceRegistration(id=uuid.uuid4(), company_id=company_id, serial_number=serial)
+            db.add(reg)
     else:
         return None
     if not ensure:

@@ -433,3 +433,20 @@ def test_mint_without_kek_refuses(db, acs_plant, monkeypatch):
     with pytest.raises(ResolutionError) as exc:
         acs_bootstrap.cr_credentials(db, acs_plant.company_id, "ONT-1", mint=True)
     assert exc.value.code == "ACS_NOT_CONFIGURED" and "CREDENTIALS_KEKS" in str(exc.value)
+
+
+def test_cr_pair_mint_reuses_pending_registration_without_autoflush(db, acs_plant):
+    # Production sessions run autoflush=False: ensure then mint in one create_run
+    # must not add a second unflushed row for the serial (unique violation).
+    db.query(acs_bootstrap.AcsDeviceRegistration).delete()
+    db.flush()
+    db.autoflush = False
+    try:
+        create_run(db, acs_plant.service, PURPOSE_ACTIVATION)
+        pending = [r for r in db.new if isinstance(r, acs_bootstrap.AcsDeviceRegistration)]
+        assert len(pending) <= 1
+        db.flush()
+    finally:
+        db.autoflush = True
+    assert db.query(acs_bootstrap.AcsDeviceRegistration).count() == 1
+    assert _reg(db).cwmp_cr_username == "cr-ont-1"
