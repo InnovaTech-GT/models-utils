@@ -162,3 +162,10 @@ def test_bot_option_task_type_key_optional():
     opt = CreateTaskOption.model_validate(base)
     assert opt.task_type_key is None
     assert CreateTaskOption.model_validate(base | {"task_type_key": "no-signal"}).task_type_key == "no-signal"
+
+
+def test_bot_option_refuses_plan_change():
+    import pytest
+    base = {"type": "CREATE_TASK", "id": "x", "title": "t", "job_kind": "PLAN_CHANGE", "task_name": "n"}
+    with pytest.raises(Exception, match="PLAN_CHANGE"):
+        CreateTaskOption.model_validate(base)

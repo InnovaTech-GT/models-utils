@@ -160,6 +160,12 @@ def downgrade() -> None:
         raise RuntimeError(
             f"tt1_task_types: {orders} NETWORK_PLAN_CHANGE task(s) exist; close or delete "
             "them before downgrading")
+    plan_changes = c.execute(text(
+        "SELECT count(*) FROM task WHERE CAST(job_kind AS TEXT) = 'PLAN_CHANGE'")).scalar()
+    if plan_changes:
+        raise RuntimeError(
+            f"tt1_task_types: {plan_changes} PLAN_CHANGE task(s) exist; close or delete "
+            "them before downgrading")
     for name in ("ck_task_target_plan", "ck_task_office_action", "ck_task_status"):
         c.execute(text(f"ALTER TABLE task DROP CONSTRAINT IF EXISTS {name}"))
     c.execute(text(

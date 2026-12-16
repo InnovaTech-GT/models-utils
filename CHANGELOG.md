@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 One additive revision (chained on `is1_inventory_stock_unassigned`); pushing it runs `migrate.yml`. Re-pin
 `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA (worker: pin only, no droplet redeploy).
 
+### Fixed (review)
+- `tt1` downgrade also refuses while `PLAN_CHANGE` field-lane tasks exist; `CreateTaskOption.job_kind`
+  rejects `PLAN_CHANGE`.
+
 ### Added
 - `TaskType` (`task_type`): per-tenant subtype of a fixed job kind (`key`, `name`, `job_kind`, `requires_reason`,
   `active`, `position`; `UNIQUE(company_id, key)`; PLAN_CHANGE refused). `Task.task_type_id` (SET NULL) and
