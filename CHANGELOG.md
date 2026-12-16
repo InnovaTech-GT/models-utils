@@ -65,6 +65,16 @@ PRECHECK**, because an old worker would run a PRECHECK's non-read-only steps for
   rollback and on manual steps; the token is resolved (and fails closed) like every other step token.
 - **PB-32 `PlaybookCapture.code`** (`^[A-Z][A-Z0-9_]{2,40}$`, not with `all`): the failure code of that capture.
 
+### Review fixes (same release)
+- PRECHECK plans only entries the worker would execute (read_only, ping, the session probe); an entry that runs
+  nothing is dropped and `PRECHECK_EMPTY` is raised when none remain. A leading CLI precondition that is not
+  `read_only` forces the probe, so connectivity is at least proven.
+- PRECHECK resolves with live semantics for `old_cpe.*`: a CPE_SWAP PRECHECK with no recorded swap is refused
+  (`OLD_CPE_NOT_SET`) instead of using the stand-in. Everything else about PRECHECK is unchanged.
+- Capture `code` may not collide with an engine failure code (`RESERVED_CAPTURE_CODES`: every provisioning
+  `Codes` value plus the executor/worker-internal ones).
+- `read_only` refuses driver `connection_request` and `config_mode: true` (`READ_ONLY_NOT_ALLOWED`).
+
 ### Changed
 - `gate_failure(..., precheck=False)` / `run_gate_failures(..., precheck=False)`.
 - `_plan_checks` loads the definitions before ordering the path.
