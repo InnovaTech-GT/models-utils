@@ -5,6 +5,19 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.50.0] - CSR T6a, API keys + office terminate (Alembic `ak1_api_keys`, `ot1_office_terminate`)
+
+Both revisions are additive, no data fix; pushing runs `migrate.yml`. Re-pin `backend-erp`, `auth-erp` and
+`provisioning-worker` to the same SHA. Operators: a bulk "revoke every refresh token" runbook now also kills
+API keys and Telegram links (`auth_refresh_token.client_type` `api` / `bot`).
+
+### Added
+- `ak1` (SG-03): `auth_refresh_token.client_type` also accepts `api` (personal API key: never rotated,
+  `jti = sha256(key)`, 100-year expiry) and `bot` (Telegram link families); new `RefreshToken.name`
+  VARCHAR(60) (the key's label). `REFRESH_CLIENT_TYPES`, `API_KEY_CLIENT_TYPE_CHECK` in `models.auth`.
+- `ot1` (OT-03): `OFFICE_ACTIONS` += `TERMINATE_REQUESTED`; `ck_task_office_action` re-created with seven
+  actions (NOT VALID, then VALIDATE). Downgrade refuses while such a task exists.
+
 ## [6.49.0] - T5, payment void requests (Alembic `pv1_payment_void_request`)
 
 One additive revision (chained on `tt1_task_types`); pushing it runs `migrate.yml`. Re-pin `backend-erp`,

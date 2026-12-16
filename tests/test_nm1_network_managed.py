@@ -43,7 +43,7 @@ def test_columns_and_check_exist():
         Task.__table__.c.keys())
     assert "ck_task_office_action" in {c.name for c in Task.__table__.constraints}
     assert OFFICE_ACTIONS == ("NETWORK_CUT", "NETWORK_RECONNECT", "NETWORK_REMOVE",
-                              "NETWORK_SWAP", "RUN_BY_HAND", "NETWORK_PLAN_CHANGE")  # tt1 adds the last
+                              "NETWORK_SWAP", "RUN_BY_HAND", "NETWORK_PLAN_CHANGE", "TERMINATE_REQUESTED")  # tt1 / ot1 add the last two
     assert MANAGED_EVIDENCE_PURPOSES == ("ACTIVATION", "CPE_SWAP", "SUSPENSION",
                                          "REACTIVATION", "BOOST")
 

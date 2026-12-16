@@ -412,6 +412,11 @@ class PasswordResetToken(Base):
     user = relationship("User")
 
 
+# ak1_api_keys: byte-for-byte what the revision installs.
+REFRESH_CLIENT_TYPES = ("web", "mobile", "api", "bot")
+API_KEY_CLIENT_TYPE_CHECK = "client_type IN ('web','mobile','api','bot')"
+
+
 class RefreshToken(Base):
     """Server-side record of an issued refresh token (bug-fix/refresh-token-reuse).
 
@@ -421,10 +426,15 @@ class RefreshToken(Base):
     rotated token again is reuse: the whole family gets `revoked_at`.
     auth-erp owns the logic (routers/auth.py); rows past `expires_at` are dead
     and may be deleted.
+
+    ak1_api_keys (SG-03): `client_type` also takes `api` and `bot`. An `api`
+    row is a personal API key (the MCP's `upk_` bearer): it never rotates,
+    `jti = sha256(key)` hex, `expires_at = now + 100 years`, `name` is the
+    label. `bot` rows are the Telegram link families (SG-06, ul1).
     """
     __tablename__ = "auth_refresh_token"
     __table_args__ = (
-        CheckConstraint("client_type IN ('web','mobile')", name="ck_auth_refresh_token_client_type"),
+        CheckConstraint(API_KEY_CLIENT_TYPE_CHECK, name="ck_auth_refresh_token_client_type"),
         Index("ix_auth_refresh_token_family_id", "family_id"),
         Index("ix_auth_refresh_token_user_id", "user_id"),
         Index("ix_auth_refresh_token_expires_at", "expires_at"),
@@ -435,6 +445,8 @@ class RefreshToken(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     company_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=True)
     client_type = Column(String(10), nullable=False, default="web")
+    # ak1: the label of an `api` key; NULL for every other row.
+    name = Column(String(60), nullable=True)
     issued_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     rotated_at = Column(DateTime(timezone=True), nullable=True)
