@@ -67,8 +67,12 @@ class ClientServiceCreate(ClientServiceBase):
     cpe_serial: Optional[str] = Field(None, max_length=64)
     paid_period_dates: List[date] = []
     installation_fee_paid: bool = False
+    # pv1 (CO-08): create over an overdue client. The note-required rule is
+    # enforced by backend-erp (coded 422 OVERRIDE_NOTE_REQUIRED), not here.
+    override_overdue: bool = False
+    override_note: Optional[str] = Field(None, max_length=500)
 
-    @field_validator("cpe_serial", mode="before")
+    @field_validator("cpe_serial", "override_note", mode="before")
     @classmethod
     def _blank_serial_is_none(cls, v):
         if isinstance(v, str):
@@ -86,11 +90,23 @@ class ClientServiceUpdate(BaseModel):
     connection_params: Optional[Dict[str, Any]] = None
     provisioning_params: Optional[List[ProvisioningParam]] = None
     notes: Optional[str] = None
+    # pv1 (CO-07): cancellation date and the note it requires (CANCEL_NOTE_REQUIRED
+    # is enforced by backend-erp, not here).
+    cancelled_at: Optional[date] = None
+    cancel_note: Optional[str] = Field(None, max_length=500)
 
     @field_validator("provisioning_params", mode="before")
     @classmethod
     def _accept_legacy_param_dict(cls, v):
         return _coerce_params(v)
+
+    @field_validator("cancel_note", mode="before")
+    @classmethod
+    def _blank_note_is_none(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
 
 
 class ClientServiceBillingUpdate(BaseModel):

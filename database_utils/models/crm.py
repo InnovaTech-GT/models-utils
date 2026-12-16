@@ -493,6 +493,65 @@ class Payment(Base):
     )
 
 
+# pv1_payment_void_request (CB-09): a collector/office asks to void a payment, an
+# approver decides. Mirrored byte-for-byte by the revision
+# (tests/test_payment_void_models.py).
+VOID_REASON_CODES = ("WRONG_CLIENT", "WRONG_AMOUNT", "DUPLICATE", "OTHER")
+VOID_STATUSES = ("PENDING", "APPROVED", "REJECTED", "CANCELLED")
+VOID_CHANNELS = ("web", "mobile", "telegram")
+VOID_REASON_LEN_CHECK = "length(trim(reason)) >= 3"
+
+
+def _in_check(column, values):
+    return f"{column} IN (" + ",".join(f"'{v}'" for v in values) + ")"
+
+
+class PaymentVoidRequest(Base):
+    """A request to void (refund in full) one PAYMENT row. The ledger stays
+    append-only: approval writes the REFUND row (`refund_payment_id`). At most
+    one PENDING request per payment (`uq_payment_void_request_pending`)."""
+    __tablename__ = "payment_void_request"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=False, index=True)
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("order.id", ondelete="RESTRICT"), nullable=False)
+    payment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("payment.id", ondelete="RESTRICT"), nullable=False)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    channel = Column(String(10), nullable=False, default="web", server_default="web")
+    reason_code = Column(String(16), nullable=False)
+    reason = Column(String(500), nullable=False)
+    status = Column(String(10), nullable=False, default="PENDING", server_default="PENDING")
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    review_note = Column(String(500), nullable=True)
+    refund_payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("payment.id", ondelete="SET NULL"), nullable=True)
+
+    order = relationship("Order", foreign_keys=[order_id])
+    payment = relationship("Payment", foreign_keys=[payment_id])
+    requester = relationship("User", foreign_keys=[requested_by])
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
+    refund_payment = relationship("Payment", foreign_keys=[refund_payment_id])
+
+    __table_args__ = (
+        CheckConstraint(_in_check("reason_code", VOID_REASON_CODES),
+                        name="ck_payment_void_request_reason_code"),
+        CheckConstraint(_in_check("status", VOID_STATUSES), name="ck_payment_void_request_status"),
+        CheckConstraint(_in_check("channel", VOID_CHANNELS), name="ck_payment_void_request_channel"),
+        CheckConstraint(VOID_REASON_LEN_CHECK, name="ck_payment_void_request_reason_len"),
+        Index("uq_payment_void_request_pending", "payment_id", unique=True,
+              postgresql_where=text("status = 'PENDING'"),
+              sqlite_where=text("status = 'PENDING'")),
+        Index("ix_payment_void_request_company_status", "company_id", "status", "created_at"),
+    )
+
+
 class CustomFieldDefinition(Base):
     __tablename__ = "custom_field_definition"
 
