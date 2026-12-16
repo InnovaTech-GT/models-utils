@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 from database_utils.models.auth import AuditLog
 from database_utils.utils.json_utils import serialize_for_json
+from database_utils.utils.logging_utils import request_channel
 from loguru import logger
 from pydantic import BaseModel
 
@@ -69,6 +70,11 @@ def create_audit_log(
             ip_address="192.168.1.1"
         )
     """
+    # SG-06: an action done through a delegated chat token says so.
+    channel = request_channel()
+    if channel:
+        details = {**(details or {}), "via": channel}
+
     # Serialize details to ensure all nested objects (Pydantic models, datetime, etc.)
     # are JSON-serializable before storing in the database
     serialized_details = serialize_for_json(details) if details else None

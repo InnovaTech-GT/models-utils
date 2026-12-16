@@ -412,6 +412,11 @@ class PasswordResetToken(Base):
     user = relationship("User")
 
 
+# ak1_api_keys: byte-for-byte what the revision installs.
+REFRESH_CLIENT_TYPES = ("web", "mobile", "api", "bot")
+API_KEY_CLIENT_TYPE_CHECK = "client_type IN ('web','mobile','api','bot')"
+
+
 class RefreshToken(Base):
     """Server-side record of an issued refresh token (bug-fix/refresh-token-reuse).
 
@@ -421,10 +426,15 @@ class RefreshToken(Base):
     rotated token again is reuse: the whole family gets `revoked_at`.
     auth-erp owns the logic (routers/auth.py); rows past `expires_at` are dead
     and may be deleted.
+
+    ak1_api_keys (SG-03): `client_type` also takes `api` and `bot`. An `api`
+    row is a personal API key (the MCP's `upk_` bearer): it never rotates,
+    `jti = sha256(key)` hex, `expires_at = now + 100 years`, `name` is the
+    label. `bot` rows are the Telegram link families (SG-06, ul1).
     """
     __tablename__ = "auth_refresh_token"
     __table_args__ = (
-        CheckConstraint("client_type IN ('web','mobile')", name="ck_auth_refresh_token_client_type"),
+        CheckConstraint(API_KEY_CLIENT_TYPE_CHECK, name="ck_auth_refresh_token_client_type"),
         Index("ix_auth_refresh_token_family_id", "family_id"),
         Index("ix_auth_refresh_token_user_id", "user_id"),
         Index("ix_auth_refresh_token_expires_at", "expires_at"),
@@ -435,10 +445,62 @@ class RefreshToken(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     company_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=True)
     client_type = Column(String(10), nullable=False, default="web")
+    # ak1: the label of an `api` key; NULL for every other row.
+    name = Column(String(60), nullable=True)
     issued_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     rotated_at = Column(DateTime(timezone=True), nullable=True)
     replaced_by = Column(String(64), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+
+# ul1_user_channel_link (SG-06): a staff member's chat account linked to their
+# Uplink user. Mirrored byte-for-byte by the revision (tests/test_ul1_*).
+LINK_CHANNELS = ("telegram",)
+LINK_STATUSES = ("CODE", "PENDING", "ACTIVE", "REVOKED")
+
+
+class UserChannelLink(Base):
+    """A Telegram account linked to an Uplink user: web issues a code (CODE),
+    the account claims it in a DM (PENDING), an admin approves (ACTIVE, a `bot`
+    refresh-token family is created: `family_id`) or the link is REVOKED. The
+    gateway then mints 15-minute delegated JWTs for that family. At most one
+    live link per external account and per user and channel."""
+    __tablename__ = "user_channel_link"
+    __table_args__ = (
+        CheckConstraint("channel IN ('telegram')", name="ck_user_channel_link_channel"),
+        CheckConstraint("status IN ('CODE','PENDING','ACTIVE','REVOKED')", name="ck_user_channel_link_status"),
+        Index("uq_user_channel_link_external_live", "company_id", "channel", "external_id", unique=True,
+              postgresql_where=text("status IN ('PENDING','ACTIVE')"),
+              sqlite_where=text("status IN ('PENDING','ACTIVE')")),
+        Index("uq_user_channel_link_user_live", "user_id", "channel", unique=True,
+              postgresql_where=text("status IN ('CODE','PENDING','ACTIVE')"),
+              sqlite_where=text("status IN ('CODE','PENDING','ACTIVE')")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now_gt)
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("company.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel = Column(String(12), nullable=False)
+    # Telegram from.id / @handle, set when the code is claimed.
+    external_id = Column(String(40), nullable=True)
+    external_username = Column(String(64), nullable=True)
+    status = Column(String(10), nullable=False)
+    # sha256 of the 8-character code (10-minute TTL); never the code itself.
+    code_hash = Column(String(64), nullable=True)
+    code_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # The contact phone Telegram verified matched user.phone (informational).
+    phone_match = Column(Boolean, nullable=True)
+    # The `bot` auth_refresh_token family created on approval.
+    family_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
 
 

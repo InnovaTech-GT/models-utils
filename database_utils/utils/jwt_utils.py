@@ -68,7 +68,12 @@ def create_token(
     return jwt.encode(to_encode, get_secret_key(), algorithm=ALGORITHM)
 
 
-def create_access_token(usuario, expires_minutes: Optional[int] = None, sid=None):
+# Claims create_access_token's extra_claims may never override.
+RESERVED_CLAIMS = frozenset({"id", "roles", "company_id", "is_super_admin", "type", "sid", "exp"})
+
+
+def create_access_token(usuario, expires_minutes: Optional[int] = None, sid=None,
+                        extra_claims: Optional[dict] = None):
     """
     Create an access token for a user.
 
@@ -79,10 +84,17 @@ def create_access_token(usuario, expires_minutes: Optional[int] = None, sid=None
         sid: session id = the refresh family_id (auth-erp issue_token_pair).
             Lets the auth deps reject the token once the family is revoked
             (utils/sessions.py). None = no `sid` claim (not revocable).
+        extra_claims: additional claims merged into the payload (SG-06: the
+            gateway's delegated token carries `ch="telegram"`). Reserved claims
+            (RESERVED_CLAIMS) raise ValueError.
 
     Returns:
         str: Encoded JWT token
     """
+    reserved = RESERVED_CLAIMS & set(extra_claims or {})
+    if reserved:
+        raise ValueError(f"extra_claims may not set reserved claims: {sorted(reserved)}")
+
     # Get role names from the many-to-many relationship
     # Support both Pydantic models and SQLAlchemy models
     role_names = []
@@ -98,6 +110,7 @@ def create_access_token(usuario, expires_minutes: Optional[int] = None, sid=None
     company_id = str(company_id) if company_id else None
 
     data = {
+        **(extra_claims or {}),
         "id": user_id,
         "roles": role_names,
         "company_id": company_id,

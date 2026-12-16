@@ -601,8 +601,10 @@ _TASK_STATUS_CHECK = "status IN ('PENDING','ASSIGNED','IN_PROGRESS','DONE','CANC
 # closed by hand). A CHECK-constrained string, never a PG enum; the CHECK also
 # forces job_kind NULL, so an office task can never reach dispatch or tecnicos.
 # tt1 (doc 85): NETWORK_PLAN_CHANGE = a plan change the system lane could not run.
+# ot1 (OT-03): TERMINATE_REQUESTED = a closed REMOVE order left a live service
+# behind; the office terminates it.
 OFFICE_ACTIONS = ("NETWORK_CUT", "NETWORK_RECONNECT", "NETWORK_REMOVE", "NETWORK_SWAP",
-                  "RUN_BY_HAND", "NETWORK_PLAN_CHANGE")
+                  "RUN_BY_HAND", "NETWORK_PLAN_CHANGE", "TERMINATE_REQUESTED")
 _OFFICE_ACTION_CHECK = (
     "office_action IS NULL OR (office_action IN ("
     + ",".join(f"'{a}'" for a in OFFICE_ACTIONS)

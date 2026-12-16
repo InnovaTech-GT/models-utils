@@ -27,6 +27,7 @@ from typing import Optional
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from database_utils.utils.logging_utils import request_channel_context
 from database_utils.utils.timezone_utils import now_gt
 
 SESSION_CACHE_SECONDS = 30.0
@@ -63,7 +64,11 @@ def is_session_revoked(db: Session, sid: str) -> bool:
 
 def check_session(db: Session, payload: dict) -> None:
     """401 SESSION_REVOKED when the access token's session was revoked.
-    No `sid` = legacy token: accepted until its own expiry."""
+    No `sid` = legacy token: accepted until its own expiry.
+
+    Also publishes the token's `ch` claim (delegated chat token) as the request
+    channel, ALWAYS (None for a plain token), so it never carries over."""
+    request_channel_context.set(payload.get("ch"))
     sid = payload.get("sid")
     if sid is not None and is_session_revoked(db, sid):
         raise HTTPException(

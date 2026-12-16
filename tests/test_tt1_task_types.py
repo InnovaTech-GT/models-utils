@@ -45,7 +45,8 @@ def test_revision_chain():
 def test_revision_checks_equal_the_model():
     m = _tt1()
     assert m.TASK_STATUS_CHECK == _TASK_STATUS_CHECK
-    assert m.OFFICE_ACTION_CHECK == _OFFICE_ACTION_CHECK
+    # ot1 appended TERMINATE_REQUESTED: tt1's list is the model's first six.
+    assert m.OFFICE_ACTION_CHECK == _OFFICE_ACTION_CHECK.replace(",'TERMINATE_REQUESTED'", "")
     assert m.TARGET_PLAN_CHECK == _TASK_TARGET_PLAN_CHECK
     ck = next(c for c in TaskType.__table__.constraints if c.name == "ck_task_type_job_kind")
     assert m.TASK_TYPE_JOB_KIND_CHECK == str(ck.sqltext)
