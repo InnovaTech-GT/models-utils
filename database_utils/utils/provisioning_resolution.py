@@ -528,7 +528,8 @@ def _step_tokens(definition: Any) -> tuple:
                 continue
             fields += [step.get("template"), step.get("request"), step.get("target_item_id"),
                        step.get("validation"), step.get("capture"), step.get("precondition"),
-                       step.get("manual")]  # doc 42d: instructions + field values render too
+                       step.get("manual"),  # doc 42d: instructions + field values render too
+                       step.get("only_if")]  # T3 PB-31: the condition token resolves like any other
     fields += [o.get("value") for o in d.get("outputs") or [] if isinstance(o, dict)]
     tokens, malformed = [], []
     for text in playbook_expr.strings(fields):

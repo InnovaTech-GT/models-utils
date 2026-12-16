@@ -131,24 +131,31 @@ def enable_gate_reason(db: Session, company_id, device_type: Optional[DeviceType
 
 
 def gate_failure(db: Session, company_id, playbook: Playbook,
-                 device_type: Optional[DeviceType], dry_run: bool) -> Optional[Dict[str, Any]]:
+                 device_type: Optional[DeviceType], dry_run: bool,
+                 precheck: bool = False) -> Optional[Dict[str, Any]]:
     """None, or exactly backend-erp's 409 body for a live write of `playbook`
-    on `device_type`."""
-    if dry_run:
+    on `device_type`. A PRECHECK (T3, «Revisión en vivo») touches the real
+    device, so it passes the enable gates (kill switch, device-type opt-out)
+    but never DRY_RUN_REQUIRED: it changes nothing."""
+    if dry_run and not precheck:
         return None
     reason = enable_gate_reason(db, company_id, device_type)
     if reason:
         return {"code": "PROVISIONING_DISABLED", "reason": reason}
+    if precheck:
+        return None
     if playbook.name not in SYSTEM_PLAYBOOK_NAMES and playbook.last_dry_run_version != playbook.version:
         return {"code": "DRY_RUN_REQUIRED", "playbook_version": playbook.version,
                 "last_dry_run_version": playbook.last_dry_run_version}
     return None
 
 
-def run_gate_failures(db: Session, resolved, dry_run: bool) -> List[Dict[str, Any]]:
+def run_gate_failures(db: Session, resolved, dry_run: bool,
+                      precheck: bool = False) -> List[Dict[str, Any]]:
     """Every configured node of a resolved path is gated (Cycle 10: an OLT
-    whose type is opted out blocks the run even if the CPE is allowed)."""
-    if dry_run:
+    whose type is opted out blocks the run even if the CPE is allowed).
+    `precheck` (T3) applies the enable gates to a run that is otherwise a dry run."""
+    if dry_run and not precheck:
         return []
     failures = []
     for node in resolved.steps:
@@ -158,7 +165,7 @@ def run_gate_failures(db: Session, resolved, dry_run: bool) -> List[Dict[str, An
             failure = {"code": "PLAYBOOK_NOT_FOUND"}
         else:
             device_type = db.get(DeviceType, node.device_type_id) if node.device_type_id else None
-            failure = gate_failure(db, playbook.company_id, playbook, device_type, dry_run)
+            failure = gate_failure(db, playbook.company_id, playbook, device_type, dry_run, precheck)
         if failure:
             failures.append(failure | {"item_id": str(node.item_id),
                                        "playbook_id": str(node.playbook_id)})
