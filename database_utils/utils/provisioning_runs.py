@@ -255,11 +255,6 @@ def order_for_purpose(steps: List[ResolvedNode], purpose: str,
     return list(reversed(steps)) if purpose in TOP_DOWN_PURPOSES else list(steps)
 
 
-def _device_label(node: ResolvedNode) -> str:
-    ident = node.label or node.serial_number
-    return " · ".join(p for p in (node.device_type_name, ident) if p)
-
-
 def _needs_probe(definition: Dict[str, Any], cpe_not_up_yet: bool) -> bool:
     """The implicit preflight session probe (doc 42 §6.4). A best-effort CLI
     step (on_failure "warn", doc 67) never implies it: a hard probe on an
@@ -296,7 +291,7 @@ def _plan_entry(node: ResolvedNode, phase: str, steps: List[Dict[str, Any]],
         # playbook_version is the dry-run stamping key (doc 42 §9.2).
         "playbook_version": node.playbook_version,
         "category_key": (node.category_key or "").lower(),
-        "device_label": _device_label(node),
+        "device_label": node.device_label,
         "phase": phase,
         "steps": _step_labels(steps),
     }
@@ -960,7 +955,8 @@ def _children(db: Session, run: ProvisioningRun) -> List[ProvisioningJob]:
 def _plan_rollback(db: Session, run: ProvisioningRun, items: Optional[Iterable[str]] = None):
     """(touched, entries, no_rollback) for the run's CONFIGURATION children
     (doc 42 §7.1): touched = items with a non-empty ran_steps, in reverse
-    configuration order; entries = the ROLLBACK plan entries to append;
+    configuration order; entries = the ROLLBACK plan entries to append, in the
+    same order except that devices undone only by hand go last;
     no_rollback = touched items that changed the device but have no rollback.
     Best-effort steps (on_failure "warn", doc 67) are never undone, so they
     are left out of ran_steps here: a device whose only ran steps are warn
@@ -970,7 +966,7 @@ def _plan_rollback(db: Session, run: ProvisioningRun, items: Optional[Iterable[s
     cfg = [j for j in _children(db, run)
            if (plan[j.run_position].get("phase") if j.run_position < len(plan) else None)
            == PHASE_CONFIGURATION]
-    touched, entries, no_rollback = [], [], []
+    touched, entries, by_hand, no_rollback = [], [], [], []
     for job in sorted(cfg, key=lambda j: j.run_position, reverse=True):
         entry = plan[job.run_position]
         if wanted is not None and entry["item_id"] not in wanted:
@@ -993,9 +989,15 @@ def _plan_rollback(db: Session, run: ProvisioningRun, items: Optional[Iterable[s
             steps.append(s | {"skip": True} if undoes and undoes not in ran else s)
         if all(s.get("skip") for s in steps):
             continue
-        entries.append({k: v for k, v in entry.items() if k not in ("probe",)}
-                       | {"phase": PHASE_ROLLBACK, "steps": steps, "ran_steps": ran})
-    return touched, entries, no_rollback
+        # Never hold the OLT and router undo behind a person (doc 88). Only
+        # manual undos move: one that must reach the ONU runs while the OLT
+        # still carries it.
+        skipped = {s["name"] for s in steps if s.get("skip")}
+        manual = all(r.get("driver") == "manual" for r in rollback if r.get("name") not in skipped)
+        (by_hand if manual else entries).append(
+            {k: v for k, v in entry.items() if k not in ("probe",)}
+            | {"phase": PHASE_ROLLBACK, "steps": steps, "ran_steps": ran})
+    return touched, entries + by_hand, no_rollback
 
 
 def _record_rollback(run: ProvisioningRun, entries: List[Dict[str, Any]],
@@ -1013,8 +1015,8 @@ def append_rollback(db: Session, run: ProvisioningRun,
                     items: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
     """The one builder of ROLLBACK entries (doc 42 §7.6): computes ran_steps per
     item from the CONFIGURATION children, appends one entry per device needing
-    rollback in reverse configuration order (reassigning `plan`, the forward
-    plan stays a stable prefix), and records NO_ROLLBACK_DEFINED devices.
+    rollback in reverse configuration order, devices undone only by hand last
+    (reassigning `plan`, the forward plan stays a stable prefix), and records NO_ROLLBACK_DEFINED devices.
     `items` limits it to those item ids (the rollback retry). Returns the
     appended entries; the caller queues the first."""
     _, entries, no_rollback = _plan_rollback(db, run, items)

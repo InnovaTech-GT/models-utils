@@ -167,7 +167,7 @@ def run_gate_failures(db: Session, resolved, dry_run: bool,
             device_type = db.get(DeviceType, node.device_type_id) if node.device_type_id else None
             failure = gate_failure(db, playbook.company_id, playbook, device_type, dry_run, precheck)
         if failure:
-            failures.append(failure | {"item_id": str(node.item_id),
+            failures.append(failure | {"item_id": str(node.item_id), "label": node.device_label,
                                        "playbook_id": str(node.playbook_id)})
     return failures
 

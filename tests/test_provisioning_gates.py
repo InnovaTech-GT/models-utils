@@ -78,7 +78,9 @@ def test_run_gate_failures_lists_every_blocked_node(db, plant):
     assert len(failures) == 2
     assert by_item[str(plant.olt.id)] == {
         "code": "DRY_RUN_REQUIRED", "playbook_version": 3, "last_dry_run_version": 2,
-        "item_id": str(plant.olt.id), "playbook_id": str(olt.id)}
+        "item_id": str(plant.olt.id), "playbook_id": str(olt.id),
+        "label": next(n.device_label for n in resolved.steps if n.item_id == plant.olt.id)}
+    assert all(f["label"] for f in failures)
     assert by_item[str(plant.cpe.id)]["reason"] == "device_type_disabled"
     assert g.run_gate_failures(db, resolved, dry_run=True) == []
 
@@ -91,7 +93,7 @@ def test_run_gate_failures_refuses_a_vanished_playbook(db, plant):
     node.playbook_id = uuid.uuid4()
     failures = g.run_gate_failures(db, resolved, dry_run=False)
     assert failures == [{"code": "PLAYBOOK_NOT_FOUND", "item_id": str(node.item_id),
-                         "playbook_id": str(node.playbook_id)}]
+                         "label": node.device_label, "playbook_id": str(node.playbook_id)}]
 
 
 def _counts(db):
