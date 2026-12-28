@@ -377,6 +377,27 @@ def test_a_verification_failure_rolls_back_every_configured_device(db, csr, list
     assert listener() == [(run.id, S.ROLLED_BACK, "VERIFICATION_FAILED")]
 
 
+@pytest.mark.parametrize("undo,order", [
+    ({"name": "notice", "driver": "manual", "template": "reset the ONU", "undoes": "set-wan"},
+     ["olt", "router", "onu"]),
+    # An undo that must reach the ONU runs while the OLT still carries it.
+    ({"name": "restore", "driver": "tr069", "request": {"op": "factoryReset"}, "undoes": "set-wan"},
+     ["onu", "olt", "router"]),
+])
+def test_an_undo_that_waits_for_a_person_goes_last(db, csr, undo, order):
+    csr.playbooks["onu-activation"].definition = {
+        "configuration": [{"name": "set-wan", "driver": "manual", "template": "set the WAN"}],
+        "rollback": [undo]}
+    db.flush()
+    run = create_run(db, csr.service, PURPOSE_ACTIVATION)
+    first_verification = next(i for i, e in enumerate(run.plan) if e["phase"] == "VERIFICATION")
+    nxt = _drive(db, run, fail_at=first_verification)
+    assert [e["category_key"] for e in run.plan if e["phase"] == "ROLLBACK"] == order
+    while nxt is not None:
+        nxt = _settle(db, nxt)
+    assert run.status == S.ROLLED_BACK
+
+
 def test_a_failed_rollback_continues_and_ends_rollback_incomplete(db, csr, listener):
     run = create_run(db, csr.service, PURPOSE_ACTIVATION)
     rb = _drive(db, run, fail_at=5)

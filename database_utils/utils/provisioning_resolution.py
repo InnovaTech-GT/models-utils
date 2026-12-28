@@ -157,6 +157,12 @@ class ResolvedNode:
     # live version (doc 42 §9.2).
     playbook_version: Optional[int] = None
 
+    @property
+    def device_label(self) -> str:
+        """"<type> · <label or serial>": how runs and refusals name the device."""
+        ident = self.label or self.serial_number
+        return " · ".join(p for p in (self.device_type_name, ident) if p)
+
 
 @dataclass
 class ResolvedProvisioning:

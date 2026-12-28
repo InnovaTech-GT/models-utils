@@ -5,6 +5,19 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.51.1] - Undo by hand goes last, gate refusals name the device
+
+No schema change. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA.
+
+### Added
+- `run_gate_failures`: each failure carries `label` (`ResolvedNode.device_label`), so `DRY_RUN_REQUIRED` can say which
+  device was not tested.
+
+### Changed
+- `append_rollback` / `_plan_rollback`: a device whose remaining undo steps are all `manual` is undone after the
+  others, so an unanswered technician notice no longer holds up the OLT and router undo (doc 88). Undos that must
+  reach the ONU (`tr069`, `onu_web`, telnet) keep the reverse configuration order.
+
 ## [6.51.0] - CSR T6b, Telegram staff links (Alembic `ul1_user_channel_link`)
 
 One additive revision (chained on `ot1_office_terminate`); pushing runs `migrate.yml`. Re-pin `backend-erp`,
