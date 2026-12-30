@@ -129,3 +129,12 @@ def test_merge_settings_goals_only_keeps_working_days():
     patch = CompanyUpdate(mobile_settings={"collector_daily_goal": 5}).mobile_settings
     out = merge_settings({"working_days": [0, 1]}, patch, MobileSettings)
     assert out["working_days"] == [0, 1] and out["collector_daily_goal"] == 5
+
+
+def test_technician_tools_are_custom_and_unique():
+    tool = MobileSettings(technician_tools=[{"purpose": "LAN_HOSTS"}]).technician_tools[0]
+    assert tool.confirm is True and tool.label is None
+    for bad in ([{"purpose": "SUSPENSION"}], [{"purpose": "lan hosts"}],
+                [{"purpose": "LAN_HOSTS"}, {"purpose": "LAN_HOSTS"}]):
+        with pytest.raises(ValueError):
+            MobileSettings(technician_tools=bad)

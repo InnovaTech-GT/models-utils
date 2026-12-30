@@ -13,11 +13,10 @@ class PermissionBase(BaseModel):
     @field_validator('name')
     @classmethod
     def validate_name_format(cls, v):
-        if '.' not in v:
+        # The action may have dots of its own (`payments.void.request`).
+        resource, _, action = v.partition('.')
+        if not resource or not all(action.split('.')):
             raise ValueError('Permission name must follow pattern: resource.action')
-        parts = v.split('.')
-        if len(parts) != 2:
-            raise ValueError('Permission name must have exactly one dot separator')
         return v
 
 
