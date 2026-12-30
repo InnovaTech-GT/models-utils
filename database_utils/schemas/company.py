@@ -3,6 +3,7 @@ from pydantic import BaseModel, EmailStr, field_validator, model_validator, Conf
 from typing import Literal, Optional
 from datetime import datetime
 from uuid import UUID
+from database_utils.models.isp import CANONICAL_PLAYBOOK_PURPOSES, PLAYBOOK_PURPOSE_PATTERN
 from database_utils.utils.timezone_utils import now_gt, make_aware_gt
 
 
@@ -23,6 +24,23 @@ class BankAccount(BaseModel):
 DEFAULT_WORKING_DAYS = [0, 1, 2, 3, 4, 5]
 
 
+class TechnicianTool(BaseModel):
+    """doc 89: a custom playbook purpose the technicians app may run."""
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: str = Field(pattern=PLAYBOOK_PURPOSE_PATTERN)
+    label: Optional[str] = Field(None, max_length=60)
+    # Ask before running; off only for a tool that just reads.
+    confirm: bool = True
+
+    @field_validator("purpose")
+    @classmethod
+    def _custom_only(cls, v):
+        if v in CANONICAL_PLAYBOOK_PURPOSES:
+            raise ValueError(f"{v} changes the service status or billing: it cannot be a technician tool")
+        return v
+
+
 class MobileSettings(BaseModel):
     """mi2: company.mobile_settings (JSON). Strict — unknown keys are
     rejected so a typo cannot silently persist."""
@@ -33,6 +51,15 @@ class MobileSettings(BaseModel):
     technician_daily_goal: Optional[int] = Field(None, ge=0)
     # cp1: days field staff work (Mon=0). None = DEFAULT_WORKING_DAYS.
     working_days: Optional[list[int]] = None
+    # doc 89: custom purposes offered in the app (DIAGNOSTIC* ones always are).
+    technician_tools: Optional[list[TechnicianTool]] = Field(None, max_length=20)
+
+    @field_validator("technician_tools")
+    @classmethod
+    def _unique_tools(cls, v):
+        if v and len({t.purpose for t in v}) != len(v):
+            raise ValueError("technician_tools must not repeat a purpose")
+        return v
 
     @field_validator("working_days")
     @classmethod
