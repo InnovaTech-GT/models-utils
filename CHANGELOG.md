@@ -5,6 +5,14 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.52.0] - Technician tools (doc 89)
+
+No migration. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA.
+
+### Added
+- `MobileSettings.technician_tools`: `[{purpose, label, confirm}]`, the custom playbook purposes the technicians app
+  may run. Canonical purposes are refused.
+
 ## [6.51.2] - Fixes found by the full QA on the lab
 
 No schema change. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA.
