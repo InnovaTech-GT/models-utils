@@ -277,6 +277,65 @@ def _old_cpe_codes(db, plant, **kw):
     return [e["code"] for e in exc.value.errors]
 
 
+def _failed_swap_then_another(db, plant, **run):
+    """A -> B whose run ended as `run`, then B -> the current CPE. Returns (A, B, run)."""
+    from datetime import timedelta
+    from database_utils.models import ProvisioningRun
+    from database_utils.utils.timezone_utils import now_gt
+    plant.bind_cpe_swap()
+    t0 = now_gt()
+    b, second = plant.swap_event({"swap": True}, serial="ONT-B")
+    a, first = plant.swap_event({"swap": True}, serial="ONT-A")
+    first.related_item_id = b.id
+    first.created_at, second.created_at = t0, t0 + timedelta(minutes=2)
+    row = None
+    if run:
+        row = ProvisioningRun(
+            id=uuid.uuid4(), company_id=plant.company_id, client_service_id=plant.service.id,
+            purpose=PURPOSE_CPE_SWAP, dry_run=False, path=[], plan=[], frames={},
+            created_at=t0 + timedelta(minutes=1), **run)
+        db.add(row)
+    db.flush()
+    return a, b, row
+
+
+def _old_serial(db, plant):
+    return resolve_provisioning(db, plant.service, PURPOSE_CPE_SWAP).shared_variables["old_cpe.serial"]
+
+
+@pytest.mark.parametrize("status", ["FAILED", "ROLLED_BACK", "CANCELLED"])
+def test_old_cpe_skips_a_unit_whose_swap_never_reached_the_devices(db, plant, status):
+    """Full QA J8: A -> B failed, then B -> C must take A off the OLT, not B."""
+    _failed_swap_then_another(db, plant, status=status, error_code="PRECONDITION_FAILED")
+    assert _old_serial(db, plant) == "ONT-A"
+
+
+@pytest.mark.parametrize("run", [
+    {"status": "SUCCEEDED"},
+    {"status": "FAILED", "error_code": "ROLLBACK_INCOMPLETE"},
+    {},  # Uplink ran nothing: the office configured B by hand
+])
+def test_old_cpe_is_the_replaced_unit_when_its_swap_reached_the_devices(db, plant, run):
+    _failed_swap_then_another(db, plant, **run)
+    assert _old_serial(db, plant) == "ONT-B"
+
+
+def test_old_cpe_after_a_swap_run_the_office_finished_by_hand(db, plant):
+    from database_utils.models.crm import Task
+    _, _, run = _failed_swap_then_another(db, plant, status="FAILED", error_code="PRECONDITION_FAILED")
+    db.add(Task(id=uuid.uuid4(), name="t", company_id=plant.company_id, status="DONE", position=0,
+                office_action="RUN_BY_HAND", provisioning_run_id=run.id))
+    db.flush()
+    assert _old_serial(db, plant) == "ONT-B"
+
+
+def test_old_cpe_never_a_unit_another_service_uses_now(db, plant):
+    a, _, _ = _failed_swap_then_another(db, plant, status="FAILED", error_code="PRECONDITION_FAILED")
+    a.client_service_id = uuid.uuid4()
+    db.flush()
+    assert _old_serial(db, plant) == "ONT-B"
+
+
 def test_old_cpe_not_set_live(db, plant):
     plant.bind_cpe_swap()
     assert _old_cpe_codes(db, plant) == ["OLD_CPE_NOT_SET"]

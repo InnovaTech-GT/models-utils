@@ -110,16 +110,16 @@ def test_concurrent_create_or_get_run(engine, seed, monkeypatch):
     """8 producers race on one key. Every thread's pre-check is forced to miss,
     so all 8 reach the INSERT: exactly one run exists, no IntegrityError
     escapes, and each loser's session still commits other work."""
-    real = provisioning_runs.find_in_flight_run
+    real = provisioning_runs._dedupe
     local = threading.local()
 
     def _blind_first(*a, **kw):
         if not getattr(local, "seen", False):
             local.seen = True
-            return None
+            return None, a[2]
         return real(*a, **kw)
 
-    monkeypatch.setattr(provisioning_runs, "find_in_flight_run", _blind_first)
+    monkeypatch.setattr(provisioning_runs, "_dedupe", _blind_first)
     Sess = _sessions(engine)
     barrier = threading.Barrier(8)
 
@@ -209,3 +209,28 @@ def test_repair_skips_a_run_another_transaction_holds(engine, seed):
         assert repair_stranded_runs(db) >= 1
         db.commit()
         assert db.get(ProvisioningRun, run_id).status == ProvisioningJobStatus.FAILED
+
+
+def test_suspend_reactivate_suspend_opens_a_run_per_change_of_mind(engine, seed):
+    """The first suspension still holds the plain key in the unique index, so
+    the second takes its own; when all ended the plain key is free again."""
+    db = sessionmaker(engine)()
+    try:
+        svc = db.get(ClientService, seed.svc)
+        runs = []
+        for purpose in ("SUSPENSION", "REACTIVATION", "SUSPENSION"):
+            run, created = create_or_get_run(db, svc, purpose, resolution=seed.resolution)
+            db.commit()
+            assert created, purpose
+            runs.append(run)
+        again, created = create_or_get_run(db, svc, "SUSPENSION", resolution=seed.resolution)
+        assert not created and again.id == runs[2].id
+        for run in runs:
+            for row in (run, *run.jobs):
+                row.status = ProvisioningJobStatus.SUCCEEDED
+        db.commit()
+        run, created = create_or_get_run(db, svc, "SUSPENSION", resolution=seed.resolution)
+        assert created and run.idempotency_key == runs[0].idempotency_key
+        db.rollback()
+    finally:
+        db.close()

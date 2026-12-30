@@ -67,6 +67,8 @@ from database_utils.models.isp import (
     PURPOSE_ACTIVATION,
     PURPOSE_CPE_SWAP,
     PURPOSE_DEPROVISION,
+    PURPOSE_REACTIVATION,
+    PURPOSE_SUSPENSION,
     TEARDOWN_PURPOSES,
     ClientService,
     DeviceActionLog,
@@ -199,18 +201,48 @@ def run_idempotency_key(client_service_id, purpose: str, dry_run: bool = False,
     return key + "-dry" if dry_run else key
 
 
+# A queued run of one undoes what the other did.
+_OPPOSITE = {PURPOSE_SUSPENSION: PURPOSE_REACTIVATION, PURPOSE_REACTIVATION: PURPOSE_SUSPENSION}
+
+
+def _dedupe(db: Session, company_id, key: str) -> Tuple[Optional[ProvisioningRun], str]:
+    """(the in-flight run a request with `key` joins, the key a new run takes).
+
+    Runs of one service execute in order. A SUSPENSION asked for while an older
+    SUSPENSION and then a REACTIVATION are in flight must run after both:
+    joining the older one would leave the service reactivated. So a run with an
+    opposite run queued behind it is not joined, and the new run takes
+    `<key>-after-<opposite run id>` (the unique index still holds the bare key).
+    """
+    run = db.execute(
+        sa.select(ProvisioningRun).where(
+            ProvisioningRun.company_id == company_id,
+            sa.or_(ProvisioningRun.idempotency_key == key,
+                   ProvisioningRun.idempotency_key.startswith(f"{key}-after-", autoescape=True)),
+            ProvisioningRun.status.in_(IN_FLIGHT),
+        ).order_by(ProvisioningRun.created_at.desc(), ProvisioningRun.id.desc())
+    ).scalars().first()
+    if run is None or run.dry_run or run.purpose not in _OPPOSITE:
+        return run, key
+    undone_by = db.execute(
+        sa.select(ProvisioningRun.id).where(
+            ProvisioningRun.client_service_id == run.client_service_id,
+            ProvisioningRun.purpose == _OPPOSITE[run.purpose],
+            ProvisioningRun.dry_run.is_(False),
+            ProvisioningRun.status.in_(IN_FLIGHT),
+            sa.or_(ProvisioningRun.created_at > run.created_at,
+                   sa.and_(ProvisioningRun.created_at == run.created_at, ProvisioningRun.id > run.id)),
+        ).order_by(ProvisioningRun.created_at.desc(), ProvisioningRun.id.desc()).limit(1)
+    ).scalar()
+    return (run, key) if undone_by is None else (None, f"{key}-after-{undone_by}")
+
+
 def find_in_flight_run(
     db: Session, company_id, idempotency_key: str
 ) -> Optional[ProvisioningRun]:
     if not idempotency_key:
         return None
-    return db.execute(
-        sa.select(ProvisioningRun).where(
-            ProvisioningRun.company_id == company_id,
-            ProvisioningRun.idempotency_key == idempotency_key,
-            ProvisioningRun.status.in_(IN_FLIGHT),
-        )
-    ).scalars().first()
+    return _dedupe(db, company_id, idempotency_key)[0]
 
 
 def _child_variables(run: ProvisioningRun, item_id: str) -> Dict[str, Any]:
@@ -1421,13 +1453,13 @@ def create_or_get_run(
     """
     key = idempotency_key or run_idempotency_key(
         client_service.id, purpose, dry_run, precheck=kw.get("mode") == ProvisioningRunMode.PRECHECK.value)
-    existing = find_in_flight_run(db, client_service.company_id, key)
+    existing, run_key = _dedupe(db, client_service.company_id, key)
     if existing is not None:
         return existing, False
     try:
         with db.begin_nested():
             run = create_run(db, client_service, purpose=purpose, dry_run=dry_run,
-                             idempotency_key=key, **kw)
+                             idempotency_key=run_key, **kw)
     except IntegrityError:
         existing = find_in_flight_run(db, client_service.company_id, key)
         if existing is None:

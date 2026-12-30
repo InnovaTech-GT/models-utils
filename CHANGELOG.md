@@ -5,6 +5,18 @@ All notable changes to the `database-utils` library will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.51.2] - Fixes found by the full QA on the lab
+
+No schema change. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA.
+
+### Fixed
+- `PermissionOut` accepts an action with dots (`payments.void.request`): `GET /roles/` answered 500 for everyone since
+  6.49.0.
+- `create_or_get_run`: a SUSPENSION (or REACTIVATION) no longer joins an in-flight run that has the opposite run queued
+  behind it. It opens its own run on `<key>-after-<opposite run id>`, so the last request wins.
+- CPE_SWAP `old_cpe.*`: after a swap whose run failed, the next swap takes off the unit the devices still know, not the
+  one that never reached them (`replaced_unit`).
+
 ## [6.51.1] - Undo by hand goes last, gate refusals name the device
 
 No schema change. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to the same SHA.

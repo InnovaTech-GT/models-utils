@@ -297,19 +297,39 @@ def test_create_or_get_run_race_loser_gets_the_winner(db, plant, monkeypatch):
     """The pre-check misses a concurrent winner; the unique index catches it,
     only the savepoint rolls back and the session stays usable."""
     winner = create_run(db, plant.service, PURPOSE_ACTIVATION)
-    real = provisioning_runs.find_in_flight_run
+    real = provisioning_runs._dedupe
     calls = []
 
     def _blind_once(*a, **kw):
         calls.append(1)
-        return None if len(calls) == 1 else real(*a, **kw)
+        return (None, a[2]) if len(calls) == 1 else real(*a, **kw)
 
-    monkeypatch.setattr(provisioning_runs, "find_in_flight_run", _blind_once)
+    monkeypatch.setattr(provisioning_runs, "_dedupe", _blind_once)
     run, created = create_or_get_run(db, plant.service, PURPOSE_ACTIVATION)
     assert created is False and run.id == winner.id
     db.commit()
     assert db.execute(sa.select(sa.func.count()).select_from(ProvisioningRun)).scalar() == 1
     assert len(_children(db, winner)) == 1
+
+
+def test_suspend_reactivate_suspend_keeps_the_last_request(db, plant):
+    """Full QA J11: the second suspension joined the first, still running one,
+    so the queued reactivation ran last and the subscriber kept internet."""
+    for key in ("ROUTER", "OLT", "ONU"):
+        plant.bind_type(plant.types[key], "REACTIVATION", plant._playbook(f"{key.lower()}-reactivation"))
+    asked = []
+    for i, purpose in enumerate(("SUSPENSION", "REACTIVATION", "SUSPENSION", "REACTIVATION")):
+        run, created = create_or_get_run(db, plant.service, purpose)
+        assert created is True, purpose
+        run.created_at = now_gt() + timedelta(seconds=i)
+        db.commit()
+        asked.append(run)
+        # The same request again joins the run that will leave that state.
+        again, created = create_or_get_run(db, plant.service, purpose)
+        assert created is False and again.id == run.id
+        assert find_in_flight_run(db, plant.company_id,
+                                  run_idempotency_key(plant.service.id, purpose)).id == run.id
+    assert len({r.id for r in asked}) == 4
 
 
 def test_workflow_enqueue_dedupes_on_the_shared_key(db, plant):
