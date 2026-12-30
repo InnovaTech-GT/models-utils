@@ -16,6 +16,8 @@ No schema change. Re-pin `backend-erp`, `auth-erp` and `provisioning-worker` to 
   behind it. It opens its own run on `<key>-after-<opposite run id>`, so the last request wins.
 - CPE_SWAP `old_cpe.*`: after a swap whose run failed, the next swap takes off the unit the devices still know, not the
   one that never reached them (`replaced_unit`).
+- A live CPE_SWAP run whose old unit serves another client by now is refused (`RESOLUTION_FAILED` / `OLD_CPE_IN_USE`);
+  it would have removed that client's ONU.
 
 ## [6.51.1] - Undo by hand goes last, gate refusals name the device
 

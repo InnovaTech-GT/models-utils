@@ -72,6 +72,7 @@ from database_utils.models.isp import (
     TEARDOWN_PURPOSES,
     ClientService,
     DeviceActionLog,
+    InventoryItem,
     Playbook,
     ProvisioningJob,
     ProvisioningJobStatus,
@@ -113,6 +114,7 @@ from database_utils.utils.provisioning_resolution import (
     ResolvedProvisioning,
     input_key,
     resolve_provisioning,
+    used_by_another_client,
 )
 from database_utils.utils.timezone_utils import make_aware_gt, now_gt
 
@@ -578,7 +580,8 @@ def _plan_checks(db: Session, client_service: ClientService, resolved: ResolvedP
                  dry_run: bool = False, precheck: bool = False):
     """(ordered, definitions, secret_specs) plus every plan-wide refusal that
     needs the snapshotted definitions: SECRET_SPEC_CONFLICT,
-    OUTPUT_KEY_CONFLICT (§9.4), a live run's MISSING_INPUT / INVALID_INPUT
+    OUTPUT_KEY_CONFLICT (§9.4), a live CPE_SWAP's OLD_CPE_IN_USE (its old unit
+    serves another client by now), a live run's MISSING_INPUT / INVALID_INPUT
     (input_problem over `provided`; a dry run gets «input.k» stand-ins
     instead) and, when a definition reads {{acs.*}}, the ACS checks of §9.7
     (ensure=True also ensures the CPE's registration). With ensure and a
@@ -602,6 +605,13 @@ def _plan_checks(db: Session, client_service: ClientService, resolved: ResolvedP
         if errors:
             raise ResolutionError(errors[0]["code"], "playbook inputs refused", errors=errors)
         return ordered, definitions, secret_specs
+    if not dry_run and purpose == PURPOSE_CPE_SWAP:
+        old_id = resolved.shared_variables.get("old_cpe.item_id")
+        old = db.get(InventoryItem, uuid.UUID(str(old_id))) if old_id else None
+        if old is not None and used_by_another_client(db, old, client_service):
+            detail = f"The replaced CPE {old.serial_number} now serves another client; this run would cut them"
+            raise ResolutionError("RESOLUTION_FAILED", detail, errors=[{
+                "code": "OLD_CPE_IN_USE", "item_id": str(old.id), "detail": detail}])
     if not dry_run:
         errors = _input_errors(definitions, provided or {})
         if errors:

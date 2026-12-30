@@ -329,11 +329,51 @@ def test_old_cpe_after_a_swap_run_the_office_finished_by_hand(db, plant):
     assert _old_serial(db, plant) == "ONT-B"
 
 
-def test_old_cpe_never_a_unit_another_service_uses_now(db, plant):
+def _other_client_service(db, plant, **fields):
+    from database_utils.models.crm import Client
+    from database_utils.models.isp import ClientService, ClientServiceStatus
+    client = Client(id=uuid.uuid4(), name="Otro", company_id=plant.company_id)
+    row = ClientService(id=uuid.uuid4(), company_id=plant.company_id, client_id=client.id,
+                        service_plan_id=plant.service.service_plan_id,
+                        status=ClientServiceStatus.ACTIVE, **fields)
+    db.add_all([client, row])
+    db.flush()
+    return row
+
+
+@pytest.mark.parametrize("pointer", ["item", "service"])
+def test_old_cpe_walk_back_never_reaches_another_clients_unit(db, plant, pointer):
     a, _, _ = _failed_swap_then_another(db, plant, status="FAILED", error_code="PRECONDITION_FAILED")
-    a.client_service_id = uuid.uuid4()
+    if pointer == "item":
+        a.client_service_id = _other_client_service(db, plant).id
+    else:
+        _other_client_service(db, plant, cpe_item_id=a.id)
     db.flush()
     assert _old_serial(db, plant) == "ONT-B"
+
+
+def test_old_cpe_of_an_undone_swap_run_is_not_a_run_finished_by_hand(db, plant):
+    """An undo closes the failed run with a RUN_BY_HAND task too."""
+    from database_utils.models.crm import Task
+    from database_utils.utils.provisioning_resolution import SWAP_UNDONE_NOTE
+    _, _, run = _failed_swap_then_another(db, plant, status="FAILED", error_code="PRECONDITION_FAILED")
+    db.add(Task(id=uuid.uuid4(), name="t", company_id=plant.company_id, status="DONE", position=0,
+                office_action="RUN_BY_HAND", provisioning_run_id=run.id, completion_note=SWAP_UNDONE_NOTE))
+    db.flush()
+    assert _old_serial(db, plant) == "ONT-A"
+
+
+def test_live_swap_run_refused_when_the_old_unit_serves_another_client(db, plant):
+    from database_utils.utils.provisioning_runs import create_or_get_run
+    plant.bind_cpe_swap()
+    old, _ = plant.swap_event({"swap": True})
+    _other_client_service(db, plant, cpe_item_id=old.id)
+    with pytest.raises(ResolutionError) as exc:
+        create_or_get_run(db, plant.service, PURPOSE_CPE_SWAP)
+    assert [e["code"] for e in exc.value.errors] == ["OLD_CPE_IN_USE"]
+    # Reading and rehearsing stay possible: neither writes a device.
+    assert _old_serial(db, plant) == "ONT-OLD"
+    assert create_or_get_run(db, plant.service, PURPOSE_CPE_SWAP, dry_run=True)[1] is True
 
 
 def test_old_cpe_not_set_live(db, plant):

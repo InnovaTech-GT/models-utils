@@ -87,6 +87,7 @@ from database_utils.models.isp import (
     PURPOSE_ACTIVATION,
     PURPOSE_CPE_SWAP,
     ClientService,
+    ClientServiceStatus,
     DeviceTypePlaybook,
     EquipmentEvent,
     EquipmentEventType,
@@ -627,6 +628,25 @@ def latest_swap_event(db: Session, client_service: Any) -> Optional[EquipmentEve
     ).scalar_one_or_none()
 
 
+# The note on the RUN_BY_HAND task an undo leaves (backend-erp cpe_swap): it
+# closes the failed run of a swap that was taken back, nobody configured it.
+SWAP_UNDONE_NOTE = "Cambio de ONU deshecho"
+
+
+def used_by_another_client(db: Session, item: InventoryItem, client_service: Any) -> bool:
+    """Does a live service of ANOTHER client hold `item`, by either pointer?
+    (Two services of one client may share an ONU, doc 67.)"""
+    return db.execute(
+        sa.select(ClientService.id).where(
+            ClientService.company_id == client_service.company_id,
+            ClientService.client_id != client_service.client_id,
+            ClientService.status != ClientServiceStatus.CANCELLED,
+            sa.or_(ClientService.cpe_item_id == item.id,
+                   ClientService.id == item.client_service_id),
+        ).limit(1)
+    ).first() is not None
+
+
 def _swap_was_configured(db: Session, swap: EquipmentEvent, until: Any) -> bool:
     """Did `swap` reach the devices before `until`? True unless every live
     CPE_SWAP / ACTIVATION run between the two ended without leaving the new
@@ -653,6 +673,7 @@ def _swap_was_configured(db: Session, swap: EquipmentEvent, until: Any) -> bool:
         sa.select(Task.id).where(
             Task.provisioning_run_id.in_([r.id for r in runs]),
             Task.office_action == "RUN_BY_HAND", Task.status == "DONE",
+            Task.completion_note.is_distinct_from(SWAP_UNDONE_NOTE),
         ).limit(1)
     ).first() is not None
 
@@ -661,8 +682,9 @@ def replaced_unit(db: Session, client_service: Any, swap: EquipmentEvent) -> Inv
     """The unit a CPE_SWAP run takes off the network (old_cpe.*): the one the
     devices still know. Normally the unit `swap` replaced; when that one came
     from a swap whose run failed, it never reached the devices, so the unit
-    before it is returned (and so on). A unit that already belongs to another
-    service is never returned: removing it would cut that subscriber."""
+    before it is returned (and so on), unless it now serves another client. A
+    live run whose old unit serves another client is refused when it opens
+    (OLD_CPE_IN_USE, provisioning_runs._plan_checks)."""
     unit, current = swap.item, swap
     while True:
         previous = db.execute(
@@ -682,7 +704,7 @@ def replaced_unit(db: Session, client_service: Any, swap: EquipmentEvent) -> Inv
                 or _swap_was_configured(db, previous, current.created_at)):
             return unit
         if (previous.item_id == client_service.cpe_item_id
-                or previous.item.client_service_id not in (None, client_service.id)):
+                or used_by_another_client(db, previous.item, client_service)):
             return unit
         unit, current = previous.item, previous
 
